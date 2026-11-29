@@ -327,7 +327,7 @@ public class SelectToSpeakService extends AccessibilityService {
         String packageName = event.getPackageName().toString();
 
         // 1. 自己的应用包名始终跳过（防止在自己 App 内无限循环或套娃）
-        if ("com.example.budgetapp".equals(packageName)) {
+        if (getPackageName().equals(packageName)) {
             return;
         }
 
