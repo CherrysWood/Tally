@@ -28,6 +28,7 @@ import android.view.View;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
@@ -43,6 +44,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.example.budgetapp.MainActivity;
 import com.example.budgetapp.R;
+import com.example.budgetapp.ui.OverlayRootLayout;
 import com.example.budgetapp.database.AppDatabase;
 import com.example.budgetapp.database.AssetAccount;
 import com.example.budgetapp.database.Transaction;
@@ -600,10 +602,9 @@ public class SelectToSpeakService extends AccessibilityService {
             android.widget.FrameLayout windowContentRoot = floatView.findViewById(R.id.window_root);
 
             View rootView = floatView.findViewById(R.id.window_root);
-            if (rootView != null) {
-                rootView.setOnClickListener(v -> closeWindow(windowManager, floatView));
-            }
             View cardContent = floatView.findViewById(R.id.window_card_content);
+            View minimizedHandle = floatView.findViewById(R.id.window_minimized_handle);
+            TextView tvMinimizedLabel = floatView.findViewById(R.id.tv_window_minimized_label);
             if (cardContent != null) {
                 cardContent.setOnClickListener(v -> {});
             }
@@ -612,6 +613,22 @@ public class SelectToSpeakService extends AccessibilityService {
 
             EditText etAmount = floatView.findViewById(R.id.et_window_amount);
             Button btnCurrency = floatView.findViewById(R.id.btn_window_currency);
+
+            Runnable minimizeAction = () -> minimizeConfirmWindow(
+                    windowManager, floatView, params, cardContent, minimizedHandle,
+                    tvMinimizedLabel, etAmount, btnCurrency, isCurrencyEnabled);
+            if (rootView != null) {
+                rootView.setFocusableInTouchMode(true);
+                rootView.requestFocus();
+                rootView.setOnClickListener(v -> minimizeAction.run());
+                if (rootView instanceof OverlayRootLayout) {
+                    ((OverlayRootLayout) rootView).setOnBackPressedListener(minimizeAction);
+                }
+            }
+            if (minimizedHandle != null) {
+                minimizedHandle.setOnClickListener(v ->
+                        expandConfirmWindow(windowManager, floatView, params, cardContent, minimizedHandle));
+            }
             RadioGroup rgType = floatView.findViewById(R.id.rg_window_type);
             RecyclerView rvCategory = floatView.findViewById(R.id.rv_window_category);
             EditText etCategory = floatView.findViewById(R.id.et_window_category);
@@ -866,6 +883,55 @@ public class SelectToSpeakService extends AccessibilityService {
             isWindowShowing = false;
         }
     }
+    private void minimizeConfirmWindow(WindowManager wm, View floatView, WindowManager.LayoutParams params,
+                                       View cardContent, View minimizedHandle, TextView tvMinimizedLabel,
+                                       EditText etAmount, Button btnCurrency, boolean isCurrencyEnabled) {
+        if (wm == null || floatView == null || cardContent == null || minimizedHandle == null) return;
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.hideSoftInputFromWindow(floatView.getWindowToken(), 0);
+            }
+            if (tvMinimizedLabel != null) {
+                String amt = etAmount != null ? etAmount.getText().toString().trim() : "";
+                String sym = (isCurrencyEnabled && btnCurrency != null) ? btnCurrency.getText().toString() : "¥";
+                tvMinimizedLabel.setText(amt.isEmpty() ? "记一笔 · 点击展开" : ("记一笔 " + sym + amt + " · 点击展开"));
+            }
+            cardContent.setVisibility(View.GONE);
+            minimizedHandle.setVisibility(View.VISIBLE);
+            params.width = WindowManager.LayoutParams.WRAP_CONTENT;
+            params.height = WindowManager.LayoutParams.WRAP_CONTENT;
+            params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+            params.dimAmount = 0f;
+            params.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+            params.y = 0;
+            wm.updateViewLayout(floatView, params);
+        } catch (Exception e) {
+            Log.e("AutoTrackService", "Minimize window failed", e);
+        }
+    }
+
+    private void expandConfirmWindow(WindowManager wm, View floatView, WindowManager.LayoutParams params,
+                                     View cardContent, View minimizedHandle) {
+        if (wm == null || floatView == null || cardContent == null || minimizedHandle == null) return;
+        try {
+            minimizedHandle.setVisibility(View.GONE);
+            cardContent.setVisibility(View.VISIBLE);
+            params.width = WindowManager.LayoutParams.MATCH_PARENT;
+            params.height = WindowManager.LayoutParams.MATCH_PARENT;
+            params.flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                    | WindowManager.LayoutParams.FLAG_DIM_BEHIND;
+            params.dimAmount = 0.5f;
+            params.gravity = Gravity.CENTER;
+            params.y = -350;
+            wm.updateViewLayout(floatView, params);
+            floatView.requestFocus();
+        } catch (Exception e) {
+            Log.e("AutoTrackService", "Expand window failed", e);
+        }
+    }
+
     private void closeWindow(WindowManager wm, View view) {
         try { wm.removeView(view); } catch (Exception e) {}
         finally {
