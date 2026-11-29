@@ -1,8 +1,6 @@
-val isCi = System.getenv("CI") == "true"
-
 pluginManagement {
     repositories {
-        if (!isCi) {
+        if (System.getenv("CI") != "true") {
             // 1. 阿里云公共仓库 (包含 Maven Central 和 JCenter)
             maven { url = uri("https://maven.aliyun.com/repository/public") }
             // 2. 阿里云 Google 镜像
@@ -21,7 +19,7 @@ dependencyResolutionManagement {
     // 强制使用这里的仓库配置，忽略项目级 build.gradle 的配置
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        if (!isCi) {
+        if (System.getenv("CI") != "true") {
             // 1. 阿里云公共仓库
             maven { url = uri("https://maven.aliyun.com/repository/public") }
             // 2. 阿里云 Google 镜像
