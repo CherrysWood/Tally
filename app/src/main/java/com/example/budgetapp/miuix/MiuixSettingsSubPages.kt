@@ -415,7 +415,7 @@ internal fun MiuixAboutScreen(viewModel: FinanceViewModel, onBack: () -> Unit) {
                     }
                 }
         ) {
-            // Hero Layer: 柏芸记账 gradient title + Version + Milestone (scales & fades out smoothly on collapse)
+            // Hero Layer: Tally gradient title + Version + Milestone (scales & fades out smoothly on collapse)
             val heroAlpha = (1f - collapseProgress * 1.35f).coerceIn(0f, 1f)
             val heroScale = 1f - 0.16f * collapseProgress
             if (heroAlpha > 0.01f) {
@@ -432,7 +432,7 @@ internal fun MiuixAboutScreen(viewModel: FinanceViewModel, onBack: () -> Unit) {
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     androidx.compose.foundation.text.BasicText(
-                        text = "柏芸记账",
+                        text = "Tally",
                         style = TextStyle(
                             brush = titleBrush,
                             fontSize = 42.sp,

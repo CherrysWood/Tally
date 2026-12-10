@@ -715,7 +715,7 @@ fun MiuixAuthScreen(
                     }
 
                     Text(
-                        text = "解锁 柏芸记账",
+                        text = "解锁 Tally",
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Medium,
                         color = MiuixTheme.colorScheme.onSurface
