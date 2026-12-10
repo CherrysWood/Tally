@@ -22,6 +22,7 @@ import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.WindowMetrics;
@@ -92,10 +93,13 @@ public final class MinimizedAutoTrackHandle {
                 params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
                 params.gravity = Gravity.TOP | Gravity.START;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    params.setFitInsetsTypes(0);
+                }
 
-                rebuildHandleContent(themeContext, root, initialEdge, false, bgColor, whiteColor, radiusPx, amountDisplay, onClose);
-                int[] size = measureView(root);
                 ScreenMetrics sm = readScreenMetrics(wm, appContext);
+                rebuildHandleContent(themeContext, root, initialEdge, false, bgColor, whiteColor, radiusPx, sm.bottomInset, amountDisplay, onClose);
+                int[] size = measureView(root);
 
                 float initCenterX = (initialEdge == DockEdge.TOP || initialEdge == DockEdge.BOTTOM)
                         ? sm.width * savedRatio
@@ -166,7 +170,7 @@ public final class MinimizedAutoTrackHandle {
                                         centerX, centerY, endSm.width, endSm.height, endSm.topInset, endSm.bottomInset);
 
                                 currentEdge[0] = targetEdge;
-                                rebuildHandleContent(themeContext, root, targetEdge, false, bgColor, whiteColor, radiusPx, amountDisplay, onClose);
+                                rebuildHandleContent(themeContext, root, targetEdge, false, bgColor, whiteColor, radiusPx, endSm.bottomInset, amountDisplay, onClose);
                                 int[] newSize = measureView(root);
                                 int[] targetPos = MinimizedHandleSnapMath.computeSnappedPosition(
                                         targetEdge, centerX, centerY,
@@ -259,14 +263,21 @@ public final class MinimizedAutoTrackHandle {
 
     private static void rebuildHandleContent(Context context, LinearLayout root, DockEdge edge,
                                              boolean isDragging, int bgColor, int whiteColor,
-                                             float radiusPx, String amountDisplay, Runnable onClose) {
+                                             float radiusPx, int bottomInset, String amountDisplay, Runnable onClose) {
         root.removeAllViews();
         applyBackground(root, edge, isDragging, bgColor, radiusPx);
+
+        LinearLayout.LayoutParams wrapLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
 
         boolean isHorizontal = (edge == DockEdge.TOP || edge == DockEdge.BOTTOM);
         if (isHorizontal) {
             root.setOrientation(LinearLayout.VERTICAL);
-            root.setPadding(dp(context, 16), dp(context, 6), dp(context, 10), dp(context, 6));
+            int bottomPad = (edge == DockEdge.BOTTOM)
+                    ? Math.max(dp(context, 12), Math.min(dp(context, 20), bottomInset / 2))
+                    : dp(context, 6);
+            int topPad = (edge == DockEdge.TOP) ? dp(context, 8) : dp(context, 6);
+            root.setPadding(dp(context, 16), topPad, dp(context, 12), bottomPad);
 
             View dragBar = buildDragBar(context, whiteColor);
             LinearLayout row = new LinearLayout(context);
@@ -282,10 +293,11 @@ public final class MinimizedAutoTrackHandle {
             tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             tvLabel.setTypeface(null, Typeface.BOLD);
             tvLabel.setSingleLine(true);
-            row.addView(tvLabel);
+            row.addView(tvLabel, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
             View closeBtn = buildCloseButton(context, whiteColor, onClose);
-            LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(dp(context, 22), dp(context, 22));
+            LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(dp(context, 24), dp(context, 24));
             closeLp.setMarginStart(dp(context, 10));
             row.addView(closeBtn, closeLp);
 
@@ -293,9 +305,9 @@ public final class MinimizedAutoTrackHandle {
                 LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(dp(context, 32), dp(context, 3));
                 barLp.bottomMargin = dp(context, 4);
                 root.addView(dragBar, barLp);
-                root.addView(row);
+                root.addView(row, wrapLp);
             } else {
-                root.addView(row);
+                root.addView(row, wrapLp);
                 LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(dp(context, 32), dp(context, 3));
                 barLp.topMargin = dp(context, 4);
                 root.addView(dragBar, barLp);
@@ -316,10 +328,12 @@ public final class MinimizedAutoTrackHandle {
 
             TextView tvTitle = new TextView(context);
             tvTitle.setText("记");
+            tvTitle.setGravity(Gravity.CENTER);
             tvTitle.setTextColor(whiteColor);
             tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             tvTitle.setTypeface(null, Typeface.BOLD);
-            col.addView(tvTitle);
+            col.addView(tvTitle, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
             if (!TextUtils.isEmpty(amountDisplay)) {
                 TextView tvAmt = new TextView(context);
@@ -330,26 +344,26 @@ public final class MinimizedAutoTrackHandle {
                 tvAmt.setMaxWidth(dp(context, 54));
                 tvAmt.setEllipsize(TextUtils.TruncateAt.END);
                 LinearLayout.LayoutParams amtLp = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT);
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
                 amtLp.topMargin = dp(context, 2);
                 col.addView(tvAmt, amtLp);
             }
 
             View closeBtn = buildCloseButton(context, whiteColor, onClose);
-            LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(dp(context, 22), dp(context, 22));
+            LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(dp(context, 24), dp(context, 24));
             closeLp.topMargin = dp(context, 6);
             col.addView(closeBtn, closeLp);
 
             LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(dp(context, 3), dp(context, 28));
             if (edge == DockEdge.LEFT) {
                 barLp.setMarginStart(dp(context, 5));
-                root.addView(col);
+                root.addView(col, wrapLp);
                 root.addView(dragBar, barLp);
             } else {
                 barLp.setMarginEnd(dp(context, 5));
                 root.addView(dragBar, barLp);
-                root.addView(col);
+                root.addView(col, wrapLp);
             }
         }
     }
