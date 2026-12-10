@@ -1,4 +1,4 @@
-# Tally（优化改版）
+# Tally
 
 > 本仓库基于上游开源项目 [cypressincloud/Tally](https://github.com/cypressincloud/Tally)（已同步至 `3.9.4`）进行个人向体验优化与问题修复，原项目说明完整保留在下方。
 
