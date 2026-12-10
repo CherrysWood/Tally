@@ -80,8 +80,6 @@ public class SelectToSpeakService extends AccessibilityService {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private static volatile boolean isWindowShowing = false;
-    private static View minimizedHandleView;
-    private static WindowManager minimizedWm;
     private View windowRootView;
     private View keepAliveView;
     private long lastRecordTime = 0;
@@ -649,62 +647,30 @@ public class SelectToSpeakService extends AccessibilityService {
     public static void showMinimizedHandle(Context context) {
         if (context == null) return;
         Context appContext = context.getApplicationContext();
-        new Handler(Looper.getMainLooper()).post(() -> {
-            try {
-                dismissMinimizedHandle();
-                if (!Settings.canDrawOverlays(appContext)) return;
-
-                WindowManager wm = (WindowManager) appContext.getSystemService(WINDOW_SERVICE);
-                if (wm == null) return;
-
-                WindowManager.LayoutParams params = new WindowManager.LayoutParams();
-                params.type = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ?
-                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY : WindowManager.LayoutParams.TYPE_PHONE;
-                params.format = PixelFormat.TRANSLUCENT;
-                params.width = WindowManager.LayoutParams.WRAP_CONTENT;
-                params.height = WindowManager.LayoutParams.WRAP_CONTENT;
-                params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
-                params.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-                params.y = 0;
-
-                ContextThemeWrapper themeContext = new ContextThemeWrapper(appContext, R.style.Theme_BudgetApp);
-                View handleView = LayoutInflater.from(themeContext).inflate(R.layout.view_minimized_bottom_handle, null);
-                TextView tvLabel = handleView.findViewById(R.id.tv_window_minimized_label);
-                com.example.budgetapp.ui.AutoTrackConfirmState state = com.example.budgetapp.ui.AutoTrackConfirmState.getInstance();
-                if (tvLabel != null) {
-                    String amt = state.amountText != null ? state.amountText.trim() : "";
-                    SharedPreferences prefs = appContext.getSharedPreferences("app_prefs", MODE_PRIVATE);
-                    boolean isCurrencyEnabled = prefs.getBoolean("enable_currency", false);
-                    String sym = isCurrencyEnabled ? state.currencySymbol : "¥";
-                    tvLabel.setText(amt.isEmpty() ? "记一笔 · 点击展开" : ("记一笔 " + sym + amt + " · 点击展开"));
-                }
-
-                handleView.setOnClickListener(v -> {
+        com.example.budgetapp.ui.AutoTrackConfirmState state = com.example.budgetapp.ui.AutoTrackConfirmState.getInstance();
+        String amt = state.amountText != null ? state.amountText.trim() : "";
+        String amountDisplay = "";
+        if (!amt.isEmpty()) {
+            SharedPreferences prefs = appContext.getSharedPreferences("app_prefs", MODE_PRIVATE);
+            boolean isCurrencyEnabled = prefs.getBoolean("enable_currency", false);
+            String sym = isCurrencyEnabled ? state.currencySymbol : "¥";
+            amountDisplay = sym + amt;
+        }
+        com.example.budgetapp.ui.MinimizedAutoTrackHandle.show(
+                appContext,
+                amountDisplay,
+                () -> {
                     dismissMinimizedHandle();
                     Intent intent = new Intent(appContext, com.example.budgetapp.ui.AutoTrackConfirmActivity.class);
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
                     appContext.startActivity(intent);
-                });
-
-                wm.addView(handleView, params);
-                minimizedWm = wm;
-                minimizedHandleView = handleView;
-            } catch (Exception e) {
-                Log.e("AutoTrackService", "Show minimized handle failed", e);
-            }
-        });
+                },
+                SelectToSpeakService::dismissAutoTrackSession
+        );
     }
 
     public static void dismissMinimizedHandle() {
-        if (minimizedWm != null && minimizedHandleView != null) {
-            try {
-                minimizedWm.removeView(minimizedHandleView);
-            } catch (Exception ignored) {
-            }
-        }
-        minimizedWm = null;
-        minimizedHandleView = null;
+        com.example.budgetapp.ui.MinimizedAutoTrackHandle.dismiss();
     }
 
     public static void dismissAutoTrackSession() {
