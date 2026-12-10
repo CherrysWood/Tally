@@ -39,6 +39,11 @@ public class AutoTrackLogActivity extends AppCompatActivity {
         getWindow().setStatusBarColor(android.graphics.Color.TRANSPARENT);
         getWindow().setNavigationBarColor(android.graphics.Color.TRANSPARENT);
 
+        if (com.example.budgetapp.util.ThemeConfig.isMiuixMode(this)) {
+            com.example.budgetapp.miuix.MiuixAutoTrackLogEntry.attach(this);
+            return;
+        }
+
         setContentView(R.layout.activity_auto_track_log);
 
         // 动态处理沉浸式边距 (保证16dp间距的基础上，不被刘海和小白条遮挡)
@@ -213,7 +218,7 @@ public class AutoTrackLogActivity extends AppCompatActivity {
         }
 
         StringBuilder sb = new StringBuilder();
-        sb.append("--- Tally 自动记账适配日志 ---\n");
+        sb.append("--- 柏芸记账 自动记账适配日志 ---\n");
         sb.append("筛选应用: ").append(getAppName(currentFilter)).append("\n\n");
 
         for (AutoTrackLogManager.LogEntry entry : logs) {
@@ -222,7 +227,7 @@ public class AutoTrackLogActivity extends AppCompatActivity {
         }
 
         ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        ClipData clip = ClipData.newPlainText("Tally_AutoTrack_Log", sb.toString());
+        ClipData clip = ClipData.newPlainText("柏芸记账_AutoTrack_Log", sb.toString());
         if (clipboard != null) {
             clipboard.setPrimaryClip(clip);
             Toast.makeText(this, "已复制 " + logs.size() + " 条日志到剪贴板", Toast.LENGTH_SHORT).show();
@@ -263,7 +268,14 @@ public class AutoTrackLogActivity extends AppCompatActivity {
                     & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
                     == android.content.res.Configuration.UI_MODE_NIGHT_YES;
 
-            if (entry.message.startsWith("►►►") || entry.message.startsWith("==========")) {
+            if (entry.isError()) {
+                holder.tv.setText(String.format("[%s][%s][%s] %s", entry.time, entry.level, entry.module, entry.message));
+                holder.tv.setTextColor(isNightMode ? 0xFFFF6B6B : 0xFFD32F2F);
+                holder.tv.setTextSize(12.5f);
+                holder.tv.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                holder.tv.setGravity(android.view.Gravity.START);
+                holder.tv.setBackgroundColor(isNightMode ? 0x24FF5252 : 0x14E53935);
+            } else if (entry.message.startsWith("►►►") || entry.message.startsWith("==========")) {
                 // 【页面分割线】
                 holder.tv.setText(String.format("%s\n(点击复制本页节点)", entry.message));
                 // 夜间模式用浅蓝色 (0xFF66B2FF)，白天用系统蓝 (0xFF007FFF)
@@ -284,7 +296,7 @@ public class AutoTrackLogActivity extends AppCompatActivity {
                     if (currentPos == RecyclerView.NO_POSITION) return;
 
                     StringBuilder sb = new StringBuilder();
-                    sb.append("--- Tally 单页适配日志 ---\n");
+                    sb.append("--- 柏芸记账 单页适配日志 ---\n");
                     sb.append("[").append(entry.time).append("] ").append(entry.message).append("\n\n");
 
                     int count = 0;
@@ -301,7 +313,7 @@ public class AutoTrackLogActivity extends AppCompatActivity {
                     }
 
                     android.content.ClipboardManager clipboard = (android.content.ClipboardManager) v.getContext().getSystemService(android.content.Context.CLIPBOARD_SERVICE);
-                    android.content.ClipData clip = android.content.ClipData.newPlainText("Tally_Page_Log", sb.toString());
+                    android.content.ClipData clip = android.content.ClipData.newPlainText("柏芸记账_Page_Log", sb.toString());
                     if (clipboard != null) {
                         clipboard.setPrimaryClip(clip);
                         android.widget.Toast.makeText(v.getContext(), "已复制本页 " + count + " 条节点(含时间戳)", android.widget.Toast.LENGTH_SHORT).show();

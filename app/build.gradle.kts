@@ -3,6 +3,8 @@ import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
 }
 
 val keystorePropertiesFile = rootProject.file("keystore.properties")
@@ -19,10 +21,29 @@ android {
         applicationId = "com.bugets.tally"
         minSdk = 26
         targetSdk = 36
-        versionCode = 106
-        versionName = "3.8.5"
+        versionCode = 115
+        versionName = "3.9.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // ONNX Runtime 只保留真机常用 ABI，去掉 x86 可省约 15MB
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+    }
+
+    // .onnx 不能被 aapt 压缩，否则 ORT 需要先解压，启动更慢且占双份空间
+    androidResources {
+        noCompress += listOf("onnx")
+    }
+
+    // 导出 Room schema，用于核对迁移 SQL 是否与实体定义一致
+    defaultConfig {
+        javaCompileOptions {
+            annotationProcessorOptions {
+                arguments += mapOf("room.schemaLocation" to "$projectDir/schemas")
+            }
+        }
     }
 
     signingConfigs {
@@ -56,11 +77,18 @@ android {
 
     buildFeatures {
         viewBinding = true
+        compose = true
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
+    }
+
+    kotlin {
+        compilerOptions {
+            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
+        }
     }
 }
 
@@ -120,4 +148,17 @@ dependencies {
 
     implementation("com.caverock:androidsvg-aar:1.4")
 
+    // 9. 本地文本向量推理（无障碍智能分类）
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.19.2")
+
+    // 10. LSPosed / Xposed Hook API（仅编译期依赖，零体积开销）
+    compileOnly("de.robv.android.xposed:api:82")
+
+    // 11. Jetpack Compose & Miuix UI
+    implementation(libs.activity.compose)
+    implementation("androidx.compose.runtime:runtime-livedata:1.7.8")
+    implementation("androidx.compose.material:material-icons-extended:1.7.8")
+    implementation(libs.miuix)
+    implementation(libs.miuix.icons)
+    implementation("dev.chrisbanes.haze:haze:1.5.2")
 }

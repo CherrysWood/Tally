@@ -55,6 +55,10 @@ public class AiCategoryRuleActivity extends AppCompatActivity {
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        if (com.example.budgetapp.util.ThemeConfig.isMiuixMode(this)) {
+            com.example.budgetapp.miuix.MiuixAiCategoryRuleEntry.attach(this);
+            return;
+        }
         
         setContentView(R.layout.activity_ai_category_rule);
 
@@ -246,7 +250,7 @@ public class AiCategoryRuleActivity extends AppCompatActivity {
         // RadioGroup切换监听
         rgType.setOnCheckedChangeListener((group, checkedId) -> {
             // 触发震动反馈
-            group.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK);
+            com.example.budgetapp.util.HapticUtils.tap(group);
             
             isExpense[0] = (checkedId == R.id.rb_expense);
             

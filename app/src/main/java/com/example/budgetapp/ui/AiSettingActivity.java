@@ -58,6 +58,7 @@ public class AiSettingActivity extends AppCompatActivity {
     
     // 静默记账开关
     private SwitchCompat switchAiSilentRecording;
+    private boolean attachedMiuixMode = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -67,6 +68,12 @@ public class AiSettingActivity extends AppCompatActivity {
         // 【新增】：状态栏与导航栏背景透明化，实现真正的沉浸式
         getWindow().setStatusBarColor(android.graphics.Color.TRANSPARENT);
         getWindow().setNavigationBarColor(android.graphics.Color.TRANSPARENT);
+
+        if (com.example.budgetapp.util.ThemeConfig.isMiuixMode(this)) {
+            attachedMiuixMode = true;
+            com.example.budgetapp.miuix.MiuixAiSettingEntry.attach(this);
+            return;
+        }
 
         setContentView(R.layout.activity_ai_setting);
         aiClient = new AiAccountingClient();
@@ -85,6 +92,7 @@ public class AiSettingActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (attachedMiuixMode) return;
         updateScreenshotAutoSaveHint(); // 动态更新状态提示
     }
 
@@ -136,6 +144,10 @@ public class AiSettingActivity extends AppCompatActivity {
         
         // 初始化静默记账开关
         initAiSilentRecordingSwitch();
+
+        // 初始化保存对话历史开关
+        initSaveChatHistorySwitch();
+        initShowPresetQuestionsSwitch();
 
         // 添加模型切换按钮点击事件
         findViewById(R.id.btn_switch_text_model).setOnClickListener(v -> showModelSwitchDialog("text"));
@@ -354,6 +366,30 @@ public class AiSettingActivity extends AppCompatActivity {
             Toast.makeText(this, 
                 isChecked ? "已开启AI静默记账" : "已关闭AI静默记账", 
                 Toast.LENGTH_SHORT).show();
+        });
+    }
+
+    private void initSaveChatHistorySwitch() {
+        SwitchCompat switchSaveHistory = findViewById(R.id.switchAiSaveChatHistory);
+        if (switchSaveHistory == null) return;
+        switchSaveHistory.setChecked(com.example.budgetapp.ai.AiChatHistoryManager.isSaveHistoryEnabled(this));
+        switchSaveHistory.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            com.example.budgetapp.ai.AiChatHistoryManager.setSaveHistoryEnabled(this, isChecked);
+            Toast.makeText(this,
+                    isChecked ? "已开启保存对话历史记录" : "已关闭保存对话历史记录",
+                    Toast.LENGTH_SHORT).show();
+        });
+    }
+
+    private void initShowPresetQuestionsSwitch() {
+        SwitchCompat switchShowPresets = findViewById(R.id.switchAiShowPresetQuestions);
+        if (switchShowPresets == null) return;
+        switchShowPresets.setChecked(AiConfig.isShowPresetQuestionsEnabled(this));
+        switchShowPresets.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            AiConfig.setShowPresetQuestionsEnabled(this, isChecked);
+            Toast.makeText(this,
+                    isChecked ? "已开启 AI 预设问题" : "已关闭 AI 预设问题",
+                    Toast.LENGTH_SHORT).show();
         });
     }
     

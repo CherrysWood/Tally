@@ -91,6 +91,11 @@ public class SelectToSpeakService extends AccessibilityService {
 
     private String selectedSubCategory = null;
 
+    // 【向量分类】本次弹窗的预测结果与样本来源，用于判断用户是否修正、决定学习权重
+    private static String pendingSuggestedCat = null;
+    private static String pendingSuggestedSub = null;
+    private static int pendingLearnSource = com.example.budgetapp.database.CategoryVector.SOURCE_A11Y_WEAK;
+
     private List<AssetAccount> loadedAssets = new ArrayList<>();
 
     private final Pattern amountPattern = Pattern.compile("(\\d+(\\.\\d{1,2})?)");
@@ -566,9 +571,48 @@ public class SelectToSpeakService extends AccessibilityService {
     }
 
     // 2. 核心主方法（必须加上 long transactionTime）
+    // 【向量分类】先做语义预测，再弹窗；预测失败/超时直接走兜底分类
     private void showConfirmWindow(double amount, int type, String category, String note, int matchedAssetId, String initialSymbol, long transactionTime) {
         if (isWindowShowing) return;
-        selectedSubCategory = null;
+
+        if (!com.example.budgetapp.vector.VectorConfig.isEnabled(this)) {
+            Log.d("AutoTrackService", "vector skip: disabled -> fallback " + category);
+            showConfirmWindowInternal(amount, type, category, null, note, matchedAssetId, initialSymbol, transactionTime);
+            return;
+        }
+
+        final String predictText = note;
+        final String fallbackCategory = category;
+        com.example.budgetapp.vector.BgeEmbedder.get(this).executor().execute(() -> {
+            com.example.budgetapp.vector.CategoryPredictor.Prediction p = null;
+            try {
+                p = com.example.budgetapp.vector.CategoryPredictor.predict(this, predictText, type);
+            } catch (Throwable e) {
+                Log.w("AutoTrackService", "vector predict failed", e);
+            }
+            Log.i("AutoTrackService", "vector predict text=[" + predictText + "] fallback=" + fallbackCategory
+                    + " ready=" + com.example.budgetapp.vector.BgeEmbedder.get(this).isReady()
+                    + " samples=" + com.example.budgetapp.vector.CategoryVectorStore.get(this).cachedSize(type)
+                    + " result=" + (p == null ? "null" : p.toString()));
+            final com.example.budgetapp.vector.CategoryPredictor.Prediction fp = p;
+            handler.post(() -> {
+                String cat = (fp != null && fp.category != null) ? fp.category : fallbackCategory;
+                String sub = (fp != null) ? fp.subCategory : null;
+                showConfirmWindowInternal(amount, type, cat, sub, predictText,
+                        matchedAssetId, initialSymbol, transactionTime);
+            });
+        });
+    }
+
+    private void showConfirmWindowInternal(double amount, int type, String category, String subCategory,
+                                           String note, int matchedAssetId, String initialSymbol, long transactionTime) {
+        if (isWindowShowing) return;
+        // 预测值（或兜底值）记下来，保存时用于判断用户是否修正过
+        pendingSuggestedCat = category;
+        pendingSuggestedSub = subCategory;
+        pendingLearnSource = com.example.budgetapp.database.CategoryVector.SOURCE_A11Y_WEAK;
+
+        selectedSubCategory = subCategory;
 
         SharedPreferences prefs = getSharedPreferences("app_prefs", MODE_PRIVATE);
         boolean isCurrencyEnabled = prefs.getBoolean("enable_currency", false);
@@ -577,7 +621,13 @@ public class SelectToSpeakService extends AccessibilityService {
         // 【修改点 A】：如果是后台直接记账（无悬浮窗权限），传入 transactionTime
         if (!Settings.canDrawOverlays(this)) {
             int finalAssetId = (matchedAssetId > 0) ? matchedAssetId : 0;
-            saveToDatabase(amount, type, category, null, note + " (后台)", "", finalAssetId, initialSymbol, "", transactionTime);
+            // 后台直存没有用户确认，只能作为弱样本（权重 0.5）
+            pendingLearnSource = com.example.budgetapp.database.CategoryVector.SOURCE_BACKGROUND;
+            pendingSuggestedCat = null;
+            pendingSuggestedSub = null;
+            saveToDatabase(amount, type, category, subCategory, note + " (后台)", "", finalAssetId, initialSymbol, "", transactionTime);
+            com.example.budgetapp.util.BookkeepingToastHelper.show(
+                    this, "无障碍自动记账", type, amount, category, subCategory, note);
             return;
         }
 
@@ -704,20 +754,8 @@ public class SelectToSpeakService extends AccessibilityService {
             EditText etAmount = floatView.findViewById(R.id.et_window_amount);
             Button btnCurrency = floatView.findViewById(R.id.btn_window_currency);
 
-            Runnable minimizeAction = () -> minimizeConfirmWindow(
-                    windowManager, floatView, params, cardContent, minimizedHandle,
-                    tvMinimizedLabel, etAmount, btnCurrency, isCurrencyEnabled);
             if (rootView != null) {
-                rootView.setFocusableInTouchMode(true);
-                rootView.requestFocus();
-                rootView.setOnClickListener(v -> minimizeAction.run());
-                if (rootView instanceof OverlayRootLayout) {
-                    ((OverlayRootLayout) rootView).setOnBackPressedListener(minimizeAction);
-                }
-            }
-            if (minimizedHandle != null) {
-                minimizedHandle.setOnClickListener(v ->
-                        expandConfirmWindow(windowManager, floatView, params, cardContent, minimizedHandle));
+                rootView.setOnClickListener(v -> closeWindow(windowManager, floatView));
             }
             RadioGroup rgType = floatView.findViewById(R.id.rg_window_type);
             RecyclerView rvCategory = floatView.findViewById(R.id.rv_window_category);
@@ -730,6 +768,7 @@ public class SelectToSpeakService extends AccessibilityService {
             Button btnCancel = floatView.findViewById(R.id.btn_window_cancel);
             Button btnTakePhoto = floatView.findViewById(R.id.btn_window_take_photo);
             Button btnViewPhoto = floatView.findViewById(R.id.btn_window_view_photo);
+            final TextView tvCategoryHint = floatView.findViewById(R.id.tv_window_category_hint);
 
             // ================= 【新增】不计入预算逻辑开始 =================
             ImageView ivExcludeBudget = floatView.findViewById(R.id.iv_window_exclude_budget);
@@ -822,6 +861,7 @@ public class SelectToSpeakService extends AccessibilityService {
                 selectedCategory[0] = cat;
                 selectedSubCategory = null;
                 etCategory.setVisibility("自定义".equals(cat) ? View.VISIBLE : View.GONE);
+                refreshCategoryHint(tvCategoryHint, selectedCategory[0], selectedSubCategory, etCategory);
             });
 
             categoryAdapter.setOnCategoryLongClickListener(cat -> {
@@ -831,13 +871,34 @@ public class SelectToSpeakService extends AccessibilityService {
                         selectedCategory[0] = cat;
                         selectedSubCategory = null;
                         etCategory.setVisibility(View.GONE);
+                        refreshCategoryHint(tvCategoryHint, selectedCategory[0], selectedSubCategory, etCategory);
                     }
-                    showSubCategoryDialog(themeContext, cat, categoryAdapter);
+                    showSubCategoryDialog(themeContext, cat, categoryAdapter,
+                            () -> refreshCategoryHint(tvCategoryHint, selectedCategory[0], selectedSubCategory, etCategory));
                     return true;
                 }
                 return false;
             });
             rvCategory.setAdapter(categoryAdapter);
+
+            // 自定义分类输入时同步提示
+            etCategory.addTextChangedListener(new android.text.TextWatcher() {
+                @Override
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+                }
+
+                @Override
+                public void onTextChanged(CharSequence s, int start, int before, int count) {
+                }
+
+                @Override
+                public void afterTextChanged(android.text.Editable s) {
+                    refreshCategoryHint(tvCategoryHint, selectedCategory[0], selectedSubCategory, etCategory);
+                }
+            });
+
+            // 首次渲染：显示预测/兜底得到的分类
+            refreshCategoryHint(tvCategoryHint, selectedCategory[0], selectedSubCategory, etCategory);
 
             if (type == 1) {
                 rgType.check(R.id.rb_window_income);
@@ -876,6 +937,7 @@ public class SelectToSpeakService extends AccessibilityService {
                     etTarget.setHint("输入借出对象*");
                     selectedCategory[0] = "借出";
                 }
+                refreshCategoryHint(tvCategoryHint, selectedCategory[0], selectedSubCategory, etCategory);
             });
 
             if (config == null) config = new AssistantConfig(this);
@@ -955,17 +1017,27 @@ public class SelectToSpeakService extends AccessibilityService {
 
                     String finalSymbol = isCurrencyEnabled ? btnCurrency.getText().toString() : "¥";
 
+                    // 【向量分类】用户是否修正过一级/二级，决定样本权重
+                    boolean catChanged = pendingSuggestedCat != null && !pendingSuggestedCat.equals(finalCatName);
+                    boolean subChanged = !equalsNullSafe(pendingSuggestedSub, selectedSubCategory);
+                    if (catChanged || subChanged) {
+                        pendingLearnSource = com.example.budgetapp.database.CategoryVector.SOURCE_A11Y_STRONG;
+                    }
+
                     // 【核心】：带上对方资产信息
                     // 【修改】：末尾加上 isExcludedFromBudget[0]
                     saveToDatabase(finalAmountValue, finalTypeInt, finalCatName, selectedSubCategory, finalNoteText, finalRemarkText, assetIdInt, finalSymbol, currentPhotoPath[0], transactionTime, targetObject, liabilityLoanType, isExcludedFromBudget[0]);
                     closeWindow(windowManager, floatView);
-                    Toast.makeText(this, "已记账", Toast.LENGTH_SHORT).show();
+                    com.example.budgetapp.util.BookkeepingToastHelper.show(
+                            this, "无障碍自动记账", finalTypeInt, finalAmountValue, finalCatName, selectedSubCategory, finalRemarkText);
                 } catch (Exception e) {
                     Toast.makeText(this, "金额错误", Toast.LENGTH_SHORT).show();
                 }
             });
 
             btnCancel.setOnClickListener(v -> closeWindow(windowManager, floatView));
+            com.example.budgetapp.miuix.MiuixViewStyler.applyToViewTree(this, floatView);
+            com.example.budgetapp.miuix.MiuixViewStyler.applyHyperOsGlassLayoutParams(this, params);
             windowManager.addView(floatView, params);
 
         } catch (Exception e) {
@@ -973,59 +1045,35 @@ public class SelectToSpeakService extends AccessibilityService {
             isWindowShowing = false;
         }
     }
-    private void minimizeConfirmWindow(WindowManager wm, View floatView, WindowManager.LayoutParams params,
-                                       View cardContent, View minimizedHandle, TextView tvMinimizedLabel,
-                                       EditText etAmount, Button btnCurrency, boolean isCurrencyEnabled) {
-        if (wm == null || floatView == null || cardContent == null || minimizedHandle == null) return;
-        try {
-            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-            if (imm != null) {
-                imm.hideSoftInputFromWindow(floatView.getWindowToken(), 0);
+    /**
+     * 刷新「记一笔」标题下的分类提示。
+     * 只选一级 → 「购物」；一级 + 二级 → 「购物 - 日用」；自定义 → 显示用户输入的名字。
+     */
+    private void refreshCategoryHint(TextView tv, String category, String subCategory, EditText etCustom) {
+        if (tv == null) return;
+        String label;
+        if ("自定义".equals(category)) {
+            String custom = etCustom != null ? etCustom.getText().toString().trim() : "";
+            label = custom.isEmpty() ? "自定义" : custom;
+        } else {
+            label = category == null ? "" : category.trim();
+            if (subCategory != null && !subCategory.trim().isEmpty()) {
+                label = label + " - " + subCategory.trim();
             }
-            if (tvMinimizedLabel != null) {
-                String amt = etAmount != null ? etAmount.getText().toString().trim() : "";
-                String sym = (isCurrencyEnabled && btnCurrency != null) ? btnCurrency.getText().toString() : "¥";
-                tvMinimizedLabel.setText(amt.isEmpty() ? "记一笔 · 点击展开" : ("记一笔 " + sym + amt + " · 点击展开"));
-            }
-            cardContent.setVisibility(View.GONE);
-            minimizedHandle.setVisibility(View.VISIBLE);
-            if (floatView instanceof OverlayRootLayout) {
-                ((OverlayRootLayout) floatView).setBackInterceptEnabled(false);
-            }
-            params.width = WindowManager.LayoutParams.WRAP_CONTENT;
-            params.height = WindowManager.LayoutParams.WRAP_CONTENT;
-            params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
-            params.dimAmount = 0f;
-            params.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-            params.y = 0;
-            wm.updateViewLayout(floatView, params);
-        } catch (Exception e) {
-            Log.e("AutoTrackService", "Minimize window failed", e);
+        }
+        if (label.isEmpty()) {
+            tv.setVisibility(View.GONE);
+        } else {
+            tv.setText(label);
+            tv.setVisibility(View.VISIBLE);
         }
     }
 
-    private void expandConfirmWindow(WindowManager wm, View floatView, WindowManager.LayoutParams params,
-                                     View cardContent, View minimizedHandle) {
-        if (wm == null || floatView == null || cardContent == null || minimizedHandle == null) return;
-        try {
-            minimizedHandle.setVisibility(View.GONE);
-            cardContent.setVisibility(View.VISIBLE);
-            if (floatView instanceof OverlayRootLayout) {
-                ((OverlayRootLayout) floatView).setBackInterceptEnabled(true);
-            }
-            params.width = WindowManager.LayoutParams.MATCH_PARENT;
-            params.height = WindowManager.LayoutParams.MATCH_PARENT;
-            params.flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                    | WindowManager.LayoutParams.FLAG_DIM_BEHIND;
-            params.dimAmount = 0.5f;
-            params.gravity = Gravity.CENTER;
-            params.y = -350;
-            wm.updateViewLayout(floatView, params);
-            floatView.requestFocus();
-        } catch (Exception e) {
-            Log.e("AutoTrackService", "Expand window failed", e);
-        }
+    /** null 与空串视为相等，用于比较二级分类是否被修改 */
+    private static boolean equalsNullSafe(String a, String b) {
+        String x = a == null ? "" : a;
+        String y = b == null ? "" : b;
+        return x.equals(y);
     }
 
     private void closeWindow(WindowManager wm, View view) {
@@ -1139,7 +1187,7 @@ public class SelectToSpeakService extends AccessibilityService {
             Notification.Builder builder = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ?
                     new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
             Notification notification = builder.setSmallIcon(R.drawable.ic_app_logo)
-                    .setContentTitle("Tally").setContentText("招财进宝 财源广进").setContentIntent(pendingIntent).setOngoing(true).build();
+                    .setContentTitle("柏芸记账").setContentText("招财进宝 财源广进").setContentIntent(pendingIntent).setOngoing(true).build();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
             } else {
@@ -1149,6 +1197,11 @@ public class SelectToSpeakService extends AccessibilityService {
     }
 
     private void showSubCategoryDialog(Context context, String parentCategory, CategoryAdapter adapter) {
+        showSubCategoryDialog(context, parentCategory, adapter, null);
+    }
+
+    private void showSubCategoryDialog(Context context, String parentCategory, CategoryAdapter adapter,
+                                       Runnable onSelectionChanged) {
         List<String> subCats = CategoryManager.getSubCategories(this, parentCategory);
         AlertDialog.Builder builder = new AlertDialog.Builder(context);
         View subCatView = LayoutInflater.from(context).inflate(R.layout.dialog_select_sub_category, null);
@@ -1160,6 +1213,8 @@ public class SelectToSpeakService extends AccessibilityService {
             subCatDialog.getWindow().setType(WindowManager.LayoutParams.TYPE_PHONE);
         }
         subCatDialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        com.example.budgetapp.miuix.MiuixViewStyler.applyHyperOsGlassWindow(context, subCatDialog.getWindow());
+        com.example.budgetapp.miuix.MiuixViewStyler.applyToViewTree(context, subCatView);
         TextView tvTitle = subCatView.findViewById(R.id.tv_title);
         tvTitle.setText(parentCategory + " - 选择细分");
         ChipGroup cgSubCategories = subCatView.findViewById(R.id.cg_sub_categories);
@@ -1201,10 +1256,12 @@ public class SelectToSpeakService extends AccessibilityService {
                         Toast.makeText(this, "已选择: " + subCatName, Toast.LENGTH_SHORT).show();
                     }
                     if (adapter != null) adapter.setSelectedCategory(parentCategory);
+                    if (onSelectionChanged != null) onSelectionChanged.run();
                     subCatDialog.dismiss();
                 });
                 cgSubCategories.addView(chip);
             }
+            com.example.budgetapp.miuix.MiuixViewStyler.applyToViewTree(context, cgSubCategories);
         }
         btnCancel.setOnClickListener(v -> subCatDialog.dismiss());
         subCatDialog.show();
@@ -1248,6 +1305,15 @@ public class SelectToSpeakService extends AccessibilityService {
             t.targetObject = targetObject;
             t.excludeFromBudget = excludeFromBudget;
             db.transactionDao().insert(t);
+
+            // 【向量分类】保存即学习（FR-5.5）：异步入队，失败静默，不影响记账
+            try {
+                com.example.budgetapp.vector.VectorLearningQueue.get(appContext)
+                        .enqueueSaved(note, type, category, subCategory, pendingLearnSource, t.id,
+                                pendingSuggestedCat, pendingSuggestedSub);
+            } catch (Throwable e) {
+                Log.w("AutoTrackService", "enqueue vector sample failed", e);
+            }
 
             // 1. 同步目标资产(如存在)
             if (targetObject != null && !targetObject.isEmpty() && liabilityLoanType != -1) {

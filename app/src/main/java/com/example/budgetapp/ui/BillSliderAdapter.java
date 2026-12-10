@@ -85,15 +85,15 @@ public class BillSliderAdapter extends RecyclerView.Adapter<BillSliderAdapter.Bi
         if (transaction.type == 1) {
             // 收入
             amountText = String.format(Locale.getDefault(), "+%.2f", amount);
-            amountColor = ContextCompat.getColor(context, R.color.income_red);
+            amountColor = com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(context, R.color.income_red);
         } else if (transaction.type == 0) {
             // 支出
             amountText = String.format(Locale.getDefault(), "-%.2f", amount);
-            amountColor = ContextCompat.getColor(context, R.color.expense_green);
+            amountColor = com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(context, R.color.expense_green);
         } else {
             // 其他类型
             amountText = String.format(Locale.getDefault(), "%.2f", amount);
-            amountColor = ContextCompat.getColor(context, R.color.text_primary);
+            amountColor = com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(context, R.color.text_primary);
         }
         holder.tvAmount.setText(amountText);
         
@@ -109,8 +109,8 @@ public class BillSliderAdapter extends RecyclerView.Adapter<BillSliderAdapter.Bi
             holder.itemView.setAlpha(0.6f);
         } else {
             holder.tvAmount.setTextColor(amountColor);
-            int textPrimary = ContextCompat.getColor(context, R.color.text_primary);
-            int textSecondary = ContextCompat.getColor(context, R.color.text_secondary);
+            int textPrimary = com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(context, R.color.text_primary);
+            int textSecondary = com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(context, R.color.text_secondary);
             holder.tvCategory.setTextColor(textPrimary);
             holder.tvSubCategory.setTextColor(textSecondary);
             holder.tvNote.setTextColor(textSecondary);
@@ -119,24 +119,29 @@ public class BillSliderAdapter extends RecyclerView.Adapter<BillSliderAdapter.Bi
         }
 
         // 备注
-        String note = transaction.note;
-        if (note != null && !note.isEmpty()) {
+        boolean unifiedRemarkMode = com.example.budgetapp.util.ThemeConfig.isUnifiedRemarkMode(context);
+        if (unifiedRemarkMode) {
+            String timeStr = new java.text.SimpleDateFormat("MM-dd HH:mm", Locale.CHINA)
+                    .format(new java.util.Date(transaction.date));
+            String cleanRemark = com.example.budgetapp.util.ThemeConfig.extractEditableRemark(
+                    transaction.note, transaction.remark);
+            String combined = cleanRemark.isEmpty() ? timeStr : (timeStr + " " + cleanRemark);
             holder.tvNote.setVisibility(View.VISIBLE);
-            holder.tvNote.setText(note);
+            holder.tvNote.setText(combined);
         } else {
-            holder.tvNote.setVisibility(View.GONE);
+            String note = transaction.note;
+            if (note != null && !note.isEmpty()) {
+                holder.tvNote.setVisibility(View.VISIBLE);
+                holder.tvNote.setText(note);
+            } else {
+                holder.tvNote.setVisibility(View.GONE);
+            }
         }
 
-        // 记录标识 (remark)
+        // 记账卡片不显示「备注（可选）」(remark)
         String remark = transaction.remark;
-        if (remark != null && !remark.isEmpty()) {
-            holder.tvRemark.setVisibility(View.VISIBLE);
-            holder.tvRemark.setText(remark);
-            holder.viewRemarkIndicator.setVisibility(View.VISIBLE);
-        } else {
-            holder.tvRemark.setVisibility(View.GONE);
-            holder.viewRemarkIndicator.setVisibility(View.GONE);
-        }
+        holder.tvRemark.setVisibility(View.GONE);
+        holder.viewRemarkIndicator.setVisibility(View.GONE);
 
         // 资产信息
         if (transaction.assetId > 0) {
@@ -147,13 +152,19 @@ public class BillSliderAdapter extends RecyclerView.Adapter<BillSliderAdapter.Bi
                 
                 // 【周期记账】未生效账单的资产名称也是灰色
                 if (!isUnsettled) {
-                    // 已生效账单根据 remark 设置颜色(使用前面已定义的remark变量)
-                    boolean hasRemarkOrPhoto = (remark != null && !remark.isEmpty()) || 
-                                              (transaction.photoPath != null && !transaction.photoPath.isEmpty());
-                    int statusColor = hasRemarkOrPhoto ? 
-                        context.getColor(R.color.expense_green) : 
-                        context.getColor(R.color.income_red);
-                    holder.tvAssetName.setTextColor(statusColor);
+                    if (unifiedRemarkMode) {
+                        holder.tvAssetName.setTextColor(
+                                com.example.budgetapp.util.ThemeConfig.resolveAssetDisplayColor(context, asset)
+                        );
+                    } else {
+                        // 已生效账单根据 remark 设置颜色(使用前面已定义的remark变量)
+                        boolean hasRemarkOrPhoto = (remark != null && !remark.isEmpty()) || 
+                                                  (transaction.photoPath != null && !transaction.photoPath.isEmpty());
+                        int statusColor = hasRemarkOrPhoto ? 
+                            context.getColor(R.color.expense_green) : 
+                            context.getColor(R.color.income_red);
+                        holder.tvAssetName.setTextColor(statusColor);
+                    }
                 }
                 // 未生效的颜色已在前面设置为灰色
                 
@@ -186,23 +197,8 @@ public class BillSliderAdapter extends RecyclerView.Adapter<BillSliderAdapter.Bi
         }
 
         // 自定义主题背景设置
-        SharedPreferences prefs = context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE);
-        boolean isCustomBg = prefs.getInt("theme_mode", -1) == 3;
-
-        if (isCustomBg) {
-            // 创建圆角矩形 Shape，使用 white 颜色（自动适配日间/夜间模式，与日历卡片一致）
-            GradientDrawable shape = new GradientDrawable();
-            shape.setShape(GradientDrawable.RECTANGLE);
-            shape.setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(
-                    ContextCompat.getColor(context, R.color.white), 230));
-            float radius = TypedValue.applyDimension(
-                    TypedValue.COMPLEX_UNIT_DIP, 16, context.getResources().getDisplayMetrics());
-            shape.setCornerRadius(radius);
-            holder.itemView.setBackground(shape);
-        } else {
-            // 普通模式：白色背景
-            holder.itemView.setBackgroundColor(ContextCompat.getColor(context, R.color.white));
-        }
+        // 始终保持透明，完全透出外层 card_bill_slider 的背景（与 card_no_bill 背景颜色和毛玻璃完全一致）
+        holder.itemView.setBackgroundColor(android.graphics.Color.TRANSPARENT);
     }
 
     private AssetAccount findAssetById(int assetId) {

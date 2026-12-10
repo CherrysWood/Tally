@@ -77,9 +77,13 @@ import com.google.android.material.bottomsheet.BottomSheetDialog;
 public class DetailsFragment extends Fragment {
 
     private FinanceViewModel viewModel;
-    private RecyclerView recyclerView;
+    private com.google.android.material.appbar.AppBarLayout appBarDetails;
+    private androidx.viewpager2.widget.ViewPager2 vpDetailsPages;
+    private DetailsPeriodPagerAdapter pagerAdapter;
+    private TextView tvTopTitle;
     private TextView tvStatisticsSummary;
-    private DetailsAdapter adapter;
+    private View detailsHeaderView;
+    private boolean isTopBarCollapsed = false;
     private List<Transaction> allTransactions = new ArrayList<>();
     private List<AssetAccount> assetList = new ArrayList<>();
     private TextView tvDateRange;
@@ -119,7 +123,7 @@ public class DetailsFragment extends Fragment {
     private AssistantConfig assistantConfig;
 
     // 参考统计模块的手势处理实现（优化方向锁定，防止冲突）
-    private void setupFollowHandSwipe(androidx.core.widget.NestedScrollView scrollView) {
+    private void setupFollowHandSwipe(ViewGroup scrollView) {
         touchSlop = android.view.ViewConfiguration.get(requireContext()).getScaledTouchSlop();
         gestureDetector = new GestureDetector(requireContext(), new SwipeGestureListener());
 
@@ -164,69 +168,7 @@ public class DetailsFragment extends Fragment {
             return isDirectionLocked && isHorizontalSwipe; // 横向滑动时拦截事件
         });
 
-        // 给 RecyclerView 添加触摸拦截器（使用 addOnItemTouchListener）
-        if (recyclerView != null) {
-            recyclerView.addOnItemTouchListener(new RecyclerView.SimpleOnItemTouchListener() {
-                private float startX = 0f;
-                private float startY = 0f;
-                private boolean horizontalSwipeDetected = false;
-
-                @Override
-                public boolean onInterceptTouchEvent(@NonNull RecyclerView rv, @NonNull MotionEvent e) {
-                    // 总是将触摸事件传递给 GestureDetector
-                    boolean consumed = gestureDetector.onTouchEvent(e);
-                    
-                    switch (e.getAction()) {
-                        case MotionEvent.ACTION_DOWN:
-                            startX = e.getX();
-                            startY = e.getY();
-                            horizontalSwipeDetected = false;
-                            hasHorizontalSwipeOccurred = false; // 重置标志
-                            break;
-                        case MotionEvent.ACTION_MOVE:
-                            if (!horizontalSwipeDetected) {
-                                float dx = Math.abs(e.getX() - startX);
-                                float dy = Math.abs(e.getY() - startY);
-                                // 更早检测横向滑动
-                                if (dx > touchSlop * 0.5f || dy > touchSlop * 0.5f) {
-                                    if (dx > dy * 1.2f) {
-                                        horizontalSwipeDetected = true;
-                                        hasHorizontalSwipeOccurred = true; // 标记发生了横向滑动
-                                        // 阻止 RecyclerView 拦截触摸事件
-                                        rv.requestDisallowInterceptTouchEvent(true);
-                                        // 拦截事件，防止账单项的点击
-                                        return true;
-                                    }
-                                }
-                            } else {
-                                // 已经检测到横向滑动，继续拦截后续的 MOVE 事件
-                                return true;
-                            }
-                            break;
-                        case MotionEvent.ACTION_UP:
-                        case MotionEvent.ACTION_CANCEL:
-                            boolean wasHorizontal = horizontalSwipeDetected;
-                            horizontalSwipeDetected = false;
-                            rv.requestDisallowInterceptTouchEvent(false);
-                            // 延迟重置标志，确保点击事件能检查到
-                            rv.postDelayed(() -> hasHorizontalSwipeOccurred = false, 100);
-                            // 如果是横向滑动结束，拦截 UP 事件
-                            if (wasHorizontal) {
-                                return true;
-                            }
-                            break;
-                    }
-                    
-                    return false;
-                }
-                
-                @Override
-                public void onTouchEvent(@NonNull RecyclerView rv, @NonNull MotionEvent e) {
-                    // 横向滑动时，继续传递给 GestureDetector
-                    gestureDetector.onTouchEvent(e);
-                }
-            });
-        }
+        // 列表横向滑动已交由 ViewPager2 原生处理
     }
 
     // 参考统计模块的滑动手势监听器（降低阈值提高灵敏度）
@@ -257,56 +199,8 @@ public class DetailsFragment extends Fragment {
         }
     }
 
-    // 参考统计模块的日期切换动画（只对账单列表做动画）
     private void finishSwipeAnimation(int offset) {
-        // 只对账单列表做动画，统计信息卡片和顶部控制栏都保持固定
-        View[] animateViews = {recyclerView};
-
-        androidx.core.widget.NestedScrollView scrollView = getView() != null ? 
-            getView().findViewById(R.id.scroll_view_details) : null;
-        if (scrollView == null) return;
-        
-        float screenWidth = scrollView.getWidth();
-        if (screenWidth == 0) screenWidth = 1080;
-
-        // 计算滑出目标位移
-        float targetX = (offset > 0) ? -screenWidth : screenWidth;
-
-        // 第一阶段：旧数据整体滑出并淡出
-        for (View v : animateViews) {
-            if (v != null && v.getVisibility() == View.VISIBLE) {
-                v.animate()
-                        .translationX(targetX)
-                        .alpha(0f)
-                        .setDuration(150)
-                        .start();
-            }
-        }
-
-        // 第二阶段：更新内容后滑入
-        scrollView.postDelayed(() -> {
-            // 更新日期
-            if (currentMode == 0) selectedDate = selectedDate.plusYears(offset);
-            else if (currentMode == 1) selectedDate = selectedDate.plusMonths(offset);
-            else selectedDate = selectedDate.plusWeeks(offset);
-            
-            updateDateRangeDisplay();
-            processAndDisplayData(0);
-
-            // 从相反方向滑入
-            for (View v : animateViews) {
-                if (v != null && v.getVisibility() == View.VISIBLE) {
-                    v.setTranslationX(-targetX * 0.5f);
-                    v.setAlpha(0f);
-                    v.animate()
-                            .translationX(0f)
-                            .alpha(1f)
-                            .setDuration(300)
-                            .setInterpolator(new android.view.animation.DecelerateInterpolator())
-                            .start();
-                }
-            }
-        }, 150);
+        changeDate(offset, offset);
     }
 
     private static class FilterCriteria {
@@ -331,10 +225,15 @@ public class DetailsFragment extends Fragment {
     public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container, @Nullable Bundle savedInstanceState) {
         View view = inflater.inflate(R.layout.fragment_details, container, false);
 
+        tvTopTitle = view.findViewById(R.id.tv_top_title);
+        appBarDetails = view.findViewById(R.id.appbar_details);
+        vpDetailsPages = view.findViewById(R.id.vp_details_pages);
+        detailsHeaderView = view.findViewById(R.id.details_controls_header);
+
         tvDateRange = view.findViewById(R.id.tv_current_date_range);
 
         tvDateRange.setOnClickListener(v -> {
-            v.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK);
+            com.example.budgetapp.util.HapticUtils.tap(v, com.example.budgetapp.util.HapticUtils.Scope.CALENDAR);
             showCustomDatePicker();
         });
 
@@ -362,48 +261,127 @@ public class DetailsFragment extends Fragment {
         btnNext.setOnClickListener(v -> changeDate(1, 1));
         btnFilter.setOnClickListener(v -> showFilterDialog());
 
-        recyclerView = view.findViewById(R.id.recycler_details);
-        recyclerView.setLayoutManager(new LinearLayoutManager(getContext()));
-        recyclerView.setItemAnimator(null);
-
         tvStatisticsSummary = view.findViewById(R.id.tv_statistics_summary);
 
-        adapter = new DetailsAdapter();
-        adapter.setOnTransactionClickListener(t -> {
-            // 如果刚刚发生了横向滑动，忽略点击事件
-            if (hasHorizontalSwipeOccurred) {
-                return;
+        pagerAdapter = new DetailsPeriodPagerAdapter(
+                requireContext(),
+                currentMode,
+                selectedDate,
+                t -> {
+                    boolean isTransfer = (t.type == 2) || "资产互转".equals(t.category);
+                    if (isTransfer) {
+                        showDeleteTransferDialog(t);
+                        return;
+                    }
+                    LocalDate date = java.time.Instant.ofEpochMilli(t.date).atZone(ZoneId.systemDefault()).toLocalDate();
+                    showAddOrEditDialog(t, date);
+                },
+                (pos, list) -> {
+                    if (isAdded() && vpDetailsPages != null && vpDetailsPages.getCurrentItem() == pos) {
+                        updateStatisticsSummary(list);
+                    }
+                }
+        );
+        int defaultBottomClearance = Math.round(104f * getResources().getDisplayMetrics().density);
+        pagerAdapter.setBottomClearancePx(defaultBottomClearance);
+        vpDetailsPages.setTag(R.id.tag_details_header_view, pagerAdapter);
+        vpDetailsPages.setOffscreenPageLimit(1);
+        if (vpDetailsPages.getChildAt(0) instanceof RecyclerView) {
+            RecyclerView innerRv = (RecyclerView) vpDetailsPages.getChildAt(0);
+            innerRv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            innerRv.setItemAnimator(null);
+        }
+        vpDetailsPages.setAdapter(pagerAdapter);
+        vpDetailsPages.setCurrentItem(pagerAdapter.getCenterPosition(), false);
+
+        vpDetailsPages.registerOnPageChangeCallback(new androidx.viewpager2.widget.ViewPager2.OnPageChangeCallback() {
+            private boolean pendingLiveSync = false;
+
+            @Override
+            public void onPageSelected(int position) {
+                if (pagerAdapter == null) return;
+                selectedDate = pagerAdapter.getDateForPosition(position);
+                updateDateRangeDisplay();
+
+                List<Transaction> cached = pagerAdapter.getCachedPageData(position);
+                if (cached != null) {
+                    updateStatisticsSummary(cached);
+                }
+
+                // 选项 B：保持顶部控制栏当前收起/展开状态，只切换下方账单列表
+                if (vpDetailsPages.getChildAt(0) instanceof RecyclerView) {
+                    RecyclerView innerPagerRv = (RecyclerView) vpDetailsPages.getChildAt(0);
+                    RecyclerView.ViewHolder vh = innerPagerRv.findViewHolderForAdapterPosition(position);
+                    if (vh instanceof DetailsPeriodPagerAdapter.PeriodPageViewHolder) {
+                        ((DetailsPeriodPagerAdapter.PeriodPageViewHolder) vh).recyclerView.scrollToPosition(0);
+                    }
+                }
+
+                if (vpDetailsPages.getScrollState() == androidx.viewpager2.widget.ViewPager2.SCROLL_STATE_IDLE) {
+                    observeCurrentPageLive(position);
+                    pagerAdapter.prefetchAround(position);
+                } else {
+                    pendingLiveSync = true;
+                }
             }
 
-            boolean isTransfer = (t.type == 2) || "资产互转".equals(t.category);
-            if (isTransfer) {
-                showDeleteTransferDialog(t);
-                return;
-            }
-
-            LocalDate date = java.time.Instant.ofEpochMilli(t.date).atZone(ZoneId.systemDefault()).toLocalDate();
-            showAddOrEditDialog(t, date);
-        });
-
-        recyclerView.setAdapter(adapter);
-
-        // 获取 ScrollView 并设置手势监听及 FAB 滑动显隐
-        androidx.core.widget.NestedScrollView scrollView = view.findViewById(R.id.scroll_view_details);
-        if (scrollView != null) {
-            setupFollowHandSwipe(scrollView);
-
-            // 核心实现：上滑隐藏，下滑显示
-            scrollView.setOnScrollChangeListener((androidx.core.widget.NestedScrollView.OnScrollChangeListener)
-                    (v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
-                        int dy = scrollY - oldScrollY;
-                        if (dy > 12) {
-                            // 页面向上滚动（手指向推查看下方内容），隐藏按钮防遮挡
-                            hideFab();
-                        } else if (dy < -12) {
-                            // 页面向下滚动（手指向下拉回看上方内容），显示按钮
-                            showFab();
+            @Override
+            public void onPageScrollStateChanged(int state) {
+                if (vpDetailsPages == null) return;
+                RecyclerView innerRv = (vpDetailsPages.getChildAt(0) instanceof RecyclerView)
+                        ? (RecyclerView) vpDetailsPages.getChildAt(0) : null;
+                if (state == androidx.viewpager2.widget.ViewPager2.SCROLL_STATE_DRAGGING
+                        || state == androidx.viewpager2.widget.ViewPager2.SCROLL_STATE_SETTLING) {
+                    if (innerRv != null) {
+                        for (int i = 0; i < innerRv.getChildCount(); i++) {
+                            View page = innerRv.getChildAt(i);
+                            if (page.getLayerType() != View.LAYER_TYPE_HARDWARE) {
+                                page.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+                            }
+                        }
+                    }
+                } else if (state == androidx.viewpager2.widget.ViewPager2.SCROLL_STATE_IDLE) {
+                    if (innerRv != null) {
+                        for (int i = 0; i < innerRv.getChildCount(); i++) {
+                            View page = innerRv.getChildAt(i);
+                            if (page.getLayerType() != View.LAYER_TYPE_NONE) {
+                                page.setLayerType(View.LAYER_TYPE_NONE, null);
+                            }
+                        }
+                    }
+                    if (pendingLiveSync) {
+                        pendingLiveSync = false;
+                        int pos = vpDetailsPages.getCurrentItem();
+                        observeCurrentPageLive(pos);
+                        if (pagerAdapter != null) {
+                            pagerAdapter.prefetchAround(pos);
+                        }
+                    }
+                    vpDetailsPages.post(() -> {
+                        if (vpDetailsPages != null) {
+                            com.example.budgetapp.miuix.MiuixWallpaperGlass.invalidateGlassChildren(vpDetailsPages);
                         }
                     });
+                }
+            }
+        });
+
+        // 监听 AppBar 收起/展开：收起后顶栏标题平滑切换为当前时间周期，并联动传统模式 FAB 显隐
+        if (appBarDetails != null) {
+            final int collapseThresholdPx = Math.round(72f * getResources().getDisplayMetrics().density);
+            appBarDetails.addOnOffsetChangedListener((appBar, verticalOffset) -> {
+                if (com.example.budgetapp.util.ThemeConfig.isMiuixCustomBgActive(appBar.getContext())
+                        && vpDetailsPages != null) {
+                    com.example.budgetapp.miuix.MiuixWallpaperGlass.invalidateGlassChildren(vpDetailsPages);
+                }
+                boolean collapsed = Math.abs(verticalOffset) > collapseThresholdPx;
+                if (collapsed != isTopBarCollapsed) {
+                    isTopBarCollapsed = collapsed;
+                    updateTopTitleText(true);
+                }
+                if (verticalOffset < -40) hideFab();
+                else showFab();
+            });
         }
 
         // 初始化 AssistantConfig
@@ -415,11 +393,13 @@ public class DetailsFragment extends Fragment {
         boolean showQuickButton = appPrefs.getBoolean("details_quick_button", true);
 
         if (showQuickButton && btnQuickRecord != null) {
-            btnQuickRecord.setVisibility(View.VISIBLE);
+            btnQuickRecord.setVisibility(
+                    com.example.budgetapp.util.ThemeConfig.isMiuixMode(requireContext()) ? View.GONE : View.VISIBLE
+            );
 
             // 点击事件（完全照搬RecordFragment）
             btnQuickRecord.setOnClickListener(v -> {
-                v.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK);
+                com.example.budgetapp.util.HapticUtils.tap(v);
                 int quickMode = appPrefs.getInt("quick_record_mode", 0);
                 if (quickMode == 1) {
                     showAddOrEditDialog(null, LocalDate.now());
@@ -467,7 +447,9 @@ public class DetailsFragment extends Fragment {
         viewModel.getAllAssets().observe(getViewLifecycleOwner(), assets -> {
             this.assetList = assets;
             this.cachedAssets = assets; // 同时更新cachedAssets供快捷按钮使用
-            adapter.setAssets(assets);
+            if (pagerAdapter != null) {
+                pagerAdapter.setAssets(assets);
+            }
         });
 
         updateDateRangeDisplay();
@@ -499,8 +481,63 @@ public class DetailsFragment extends Fragment {
     }
 
     private void changeDate(int offset, int direction) {
-        // 调用新的动画方法
-        finishSwipeAnimation(offset);
+        if (vpDetailsPages != null && pagerAdapter != null && !pagerAdapter.isGlobalFilterActive()) {
+            int targetPos = vpDetailsPages.getCurrentItem() + offset;
+            if (targetPos >= 0 && targetPos < pagerAdapter.getItemCount()) {
+                vpDetailsPages.setCurrentItem(targetPos, true);
+            }
+        }
+    }
+
+    private String getCompactPeriodTitle() {
+        if (currentMode == 0) {
+            return selectedDate.format(DateTimeFormatter.ofPattern("yyyy年"));
+        } else if (currentMode == 1) {
+            return selectedDate.format(DateTimeFormatter.ofPattern("yyyy年MM月"));
+        } else {
+            WeekFields weekFields = WeekFields.of(Locale.CHINA);
+            return String.format(
+                    Locale.CHINA,
+                    "%s 第%d周",
+                    selectedDate.format(DateTimeFormatter.ofPattern("yyyy年M月")),
+                    selectedDate.get(weekFields.weekOfMonth())
+            );
+        }
+    }
+
+    private void updateTopTitleText(boolean animate) {
+        if (tvTopTitle == null) return;
+        String target = isTopBarCollapsed ? getCompactPeriodTitle() : "明细";
+        CharSequence current = tvTopTitle.getText();
+        if (current != null && target.contentEquals(current)) return;
+
+        final float titleOffset = com.example.budgetapp.miuix.MiuixViewStyler.moduleTopBarContentOffsetPx(tvTopTitle.getContext());
+        tvTopTitle.animate().cancel();
+        if (!animate) {
+            com.example.budgetapp.miuix.MiuixViewStyler.applyModuleTitleTypography(tvTopTitle, isTopBarCollapsed);
+            tvTopTitle.setText(target);
+            tvTopTitle.setAlpha(1f);
+            tvTopTitle.setTranslationY(titleOffset);
+            return;
+        }
+        final float slidePx = 6f * getResources().getDisplayMetrics().density;
+        final boolean toPeriod = isTopBarCollapsed;
+        tvTopTitle.animate()
+                .alpha(0f)
+                .translationY(titleOffset + (toPeriod ? -slidePx : slidePx))
+                .setDuration(110)
+                .withEndAction(() -> {
+                    if (tvTopTitle == null) return;
+                    com.example.budgetapp.miuix.MiuixViewStyler.applyModuleTitleTypography(tvTopTitle, toPeriod);
+                    tvTopTitle.setText(target);
+                    tvTopTitle.setTranslationY(titleOffset + (toPeriod ? slidePx : -slidePx));
+                    tvTopTitle.animate()
+                            .alpha(1f)
+                            .translationY(titleOffset)
+                            .setDuration(140)
+                            .start();
+                })
+                .start();
     }
 
     private void updateDateRangeDisplay() {
@@ -518,15 +555,31 @@ public class DetailsFragment extends Fragment {
             SpannableStringBuilder ssb = new SpannableStringBuilder(title + "\n" + subtitle);
             int startSub = title.length() + 1;
             if (getContext() != null) {
-                ssb.setSpan(new ForegroundColorSpan(ContextCompat.getColor(requireContext(), R.color.text_secondary)), startSub, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                ssb.setSpan(new AbsoluteSizeSpan(12, true), startSub, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ssb.setSpan(new ForegroundColorSpan(com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(requireContext(), R.color.text_secondary)), startSub, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ssb.setSpan(new AbsoluteSizeSpan(13, true), startSub, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
             tvDateRange.setText(ssb);
         }
+        updateTopTitleText(false);
     }
 
     private void showCustomDatePicker() {
         if (getContext() == null) return;
+
+        if (com.example.budgetapp.util.ThemeConfig.isMiuixMode(getContext())) {
+            com.example.budgetapp.miuix.MiuixDatePickerHelper.showDatePicker(
+                    getContext(),
+                    selectedDate.getYear(),
+                    selectedDate.getMonthValue(),
+                    selectedDate.getDayOfMonth(),
+                    (year, month, day) -> {
+                        selectedDate = LocalDate.of(year, month, day);
+                        updateDateRangeDisplay();
+                        processAndDisplayData(0);
+                    }
+            );
+            return;
+        }
 
         final BottomSheetDialog dialog = new BottomSheetDialog(getContext());
         dialog.setContentView(R.layout.dialog_bottom_date_picker);
@@ -566,7 +619,7 @@ public class DetailsFragment extends Fragment {
         npDay.setValue(curDay);
 
         NumberPicker.OnValueChangeListener dateChangeListener = (picker, oldVal, newVal) -> {
-            picker.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK);
+            com.example.budgetapp.util.HapticUtils.tap(picker, com.example.budgetapp.util.HapticUtils.Scope.PICKER);
             int y = npYear.getValue();
             int m = npMonth.getValue();
             int newMaxDays = java.time.YearMonth.of(y, m).lengthOfMonth();
@@ -586,7 +639,7 @@ public class DetailsFragment extends Fragment {
         btnCancel.setOnClickListener(v -> dialog.dismiss());
 
         btnConfirm.setOnClickListener(v -> {
-            v.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK);
+            com.example.budgetapp.util.HapticUtils.tap(v);
             int year = npYear.getValue();
             int month = npMonth.getValue();
             int day = npDay.getValue();
@@ -617,6 +670,22 @@ public class DetailsFragment extends Fragment {
      */
     private void showTransactionDatePicker(java.util.Calendar calendar, Runnable updateDisplay) {
         if (getContext() == null) return;
+
+        if (com.example.budgetapp.util.ThemeConfig.isMiuixMode(getContext())) {
+            com.example.budgetapp.miuix.MiuixDatePickerHelper.showDatePicker(
+                    getContext(),
+                    calendar.get(java.util.Calendar.YEAR),
+                    calendar.get(java.util.Calendar.MONTH) + 1,
+                    calendar.get(java.util.Calendar.DAY_OF_MONTH),
+                    (year, month, day) -> {
+                        calendar.set(java.util.Calendar.YEAR, year);
+                        calendar.set(java.util.Calendar.MONTH, month - 1);
+                        calendar.set(java.util.Calendar.DAY_OF_MONTH, day);
+                        showTransactionTimePicker(calendar, updateDisplay);
+                    }
+            );
+            return;
+        }
 
         final BottomSheetDialog dialog = new BottomSheetDialog(getContext());
         dialog.setContentView(R.layout.dialog_bottom_date_picker);
@@ -653,7 +722,7 @@ public class DetailsFragment extends Fragment {
         npDay.setValue(curDay);
 
         NumberPicker.OnValueChangeListener dateChangeListener = (picker, oldVal, newVal) -> {
-            picker.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK);
+            com.example.budgetapp.util.HapticUtils.tap(picker, com.example.budgetapp.util.HapticUtils.Scope.PICKER);
             int y = npYear.getValue();
             int m = npMonth.getValue();
             int newMaxDays = java.time.YearMonth.of(y, m).lengthOfMonth();
@@ -672,7 +741,7 @@ public class DetailsFragment extends Fragment {
         btnCancel.setOnClickListener(v -> dialog.dismiss());
 
         btnConfirm.setOnClickListener(v -> {
-            v.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK);
+            com.example.budgetapp.util.HapticUtils.tap(v);
             calendar.set(java.util.Calendar.YEAR, npYear.getValue());
             calendar.set(java.util.Calendar.MONTH, npMonth.getValue() - 1);
             calendar.set(java.util.Calendar.DAY_OF_MONTH, npDay.getValue());
@@ -688,6 +757,21 @@ public class DetailsFragment extends Fragment {
      */
     private void showTransactionTimePicker(java.util.Calendar calendar, Runnable updateDisplay) {
         if (getContext() == null) return;
+
+        if (com.example.budgetapp.util.ThemeConfig.isMiuixMode(getContext())) {
+            com.example.budgetapp.miuix.MiuixDatePickerHelper.showTimePicker(
+                    getContext(),
+                    calendar.get(java.util.Calendar.HOUR_OF_DAY),
+                    calendar.get(java.util.Calendar.MINUTE),
+                    (hour, minute) -> {
+                        calendar.set(java.util.Calendar.HOUR_OF_DAY, hour);
+                        calendar.set(java.util.Calendar.MINUTE, minute);
+                        calendar.set(java.util.Calendar.SECOND, 0);
+                        updateDisplay.run();
+                    }
+            );
+            return;
+        }
 
         final BottomSheetDialog dialog = new BottomSheetDialog(getContext());
         dialog.setContentView(R.layout.dialog_bottom_time_picker);
@@ -726,18 +810,18 @@ public class DetailsFragment extends Fragment {
         updateTimePreview.run();
 
         npHour.setOnValueChangedListener((picker, oldVal, newVal) -> {
-            picker.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK);
+            com.example.budgetapp.util.HapticUtils.tap(picker, com.example.budgetapp.util.HapticUtils.Scope.PICKER);
             updateTimePreview.run();
         });
         npMinute.setOnValueChangedListener((picker, oldVal, newVal) -> {
-            picker.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK);
+            com.example.budgetapp.util.HapticUtils.tap(picker, com.example.budgetapp.util.HapticUtils.Scope.PICKER);
             updateTimePreview.run();
         });
 
         btnCancel.setOnClickListener(v -> dialog.dismiss());
 
         btnConfirm.setOnClickListener(v -> {
-            v.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK);
+            com.example.budgetapp.util.HapticUtils.tap(v);
             calendar.set(java.util.Calendar.HOUR_OF_DAY, npHour.getValue());
             calendar.set(java.util.Calendar.MINUTE, npMinute.getValue());
             calendar.set(java.util.Calendar.SECOND, 0);
@@ -748,48 +832,55 @@ public class DetailsFragment extends Fragment {
         dialog.show();
     }
 
-    private void processAndDisplayData(int direction) {
-        long[] range = getTimeRange();
-
-        if (currentFilteredDataLive != null) {
-            currentFilteredDataLive.removeObservers(getViewLifecycleOwner());
-        }
-
+    private DetailsPeriodPagerAdapter.FilterSpec buildFilterSpec() {
+        DetailsPeriodPagerAdapter.FilterSpec spec = new DetailsPeriodPagerAdapter.FilterSpec();
+        spec.type = currentFilter.type;
+        spec.minAmount = currentFilter.minAmount;
+        spec.maxAmount = currentFilter.maxAmount;
         String keyword = "";
         if (!TextUtils.isEmpty(currentFilter.category)) keyword += currentFilter.category + " ";
         keyword = keyword.trim();
-        if (keyword.isEmpty()) keyword = null;
-        
-        // 资产名称单独处理
-        String assetName = null;
-        if (!TextUtils.isEmpty(currentFilter.assetName)) {
-            assetName = currentFilter.assetName.trim();
-        }
+        spec.keyword = keyword.isEmpty() ? null : keyword;
+        spec.assetName = !TextUtils.isEmpty(currentFilter.assetName) ? currentFilter.assetName.trim() : null;
+        spec.startTime = currentFilter.startTime;
+        spec.endTime = currentFilter.endTime;
+        return spec;
+    }
 
-        // 🌟 修改点：调用 ViewModel 获取常规的 List 流，添加 assetName 参数
+    private void observeCurrentPageLive(int position) {
+        if (viewModel == null || pagerAdapter == null || !isAdded()) return;
+        if (currentFilteredDataLive != null) {
+            currentFilteredDataLive.removeObservers(getViewLifecycleOwner());
+        }
+        long[] range = pagerAdapter.getTimeRangeForPosition(position);
+        DetailsPeriodPagerAdapter.FilterSpec spec = buildFilterSpec();
         currentFilteredDataLive = viewModel.getFilteredTransactions(
                 range[0], range[1],
-                currentFilter.type,
-                currentFilter.minAmount,
-                currentFilter.maxAmount,
-                keyword,
-                assetName
+                spec.type,
+                spec.minAmount,
+                spec.maxAmount,
+                spec.keyword,
+                spec.assetName
         );
-
+        final int targetPos = position;
         currentFilteredDataLive.observe(getViewLifecycleOwner(), list -> {
-            if (list != null) {
-                // 🌟 修改点：将分页流替换为常规的 List 更新
-                adapter.setTransactions(list);
-                
-                // 更新统计信息
+            if (list != null && pagerAdapter != null && vpDetailsPages != null && vpDetailsPages.getCurrentItem() == targetPos) {
+                pagerAdapter.onCurrentPageLiveUpdated(targetPos, list);
                 updateStatisticsSummary(list);
             }
-
-            if (getContext() != null && recyclerView != null && direction != 0) {
-                Animation anim = AnimationUtils.loadAnimation(getContext(), direction == 1 ? R.anim.slide_in_right : R.anim.slide_in_left);
-                recyclerView.startAnimation(anim);
-            }
         });
+    }
+
+    private void processAndDisplayData(int direction) {
+        if (pagerAdapter == null || vpDetailsPages == null) return;
+        DetailsPeriodPagerAdapter.FilterSpec spec = buildFilterSpec();
+        pagerAdapter.resetConfig(currentMode, selectedDate, spec);
+        int centerPos = pagerAdapter.getCenterPosition();
+        vpDetailsPages.setCurrentItem(centerPos, false);
+        if (appBarDetails != null) {
+            appBarDetails.setExpanded(true, false);
+        }
+        observeCurrentPageLive(centerPos);
     }
 
     private long[] getTimeRange() {
@@ -856,12 +947,12 @@ public class DetailsFragment extends Fragment {
 
         // 使用 SpannableStringBuilder 实现不同颜色
         SpannableStringBuilder ssb = new SpannableStringBuilder();
-        int colorSecondary = ContextCompat.getColor(requireContext(), R.color.text_secondary);
-        int colorExpense = ContextCompat.getColor(requireContext(), R.color.expense_green);
-        int colorIncome = ContextCompat.getColor(requireContext(), R.color.income_red);
+        int colorSecondary = com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(requireContext(), R.color.text_secondary);
+        int colorExpense = com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(requireContext(), R.color.expense_green);
+        int colorIncome = com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(requireContext(), R.color.income_red);
         int colorBalance = balance >= 0 
-            ? ContextCompat.getColor(requireContext(), R.color.income_red) 
-            : ContextCompat.getColor(requireContext(), R.color.expense_green);
+            ? com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(requireContext(), R.color.income_red) 
+            : com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(requireContext(), R.color.expense_green);
 
         // 账单条数
         String countStr = String.format(Locale.CHINA, "账单 %d 条  ", count);
@@ -892,14 +983,25 @@ public class DetailsFragment extends Fragment {
 
     private void showAddOrEditDialog(Transaction existingTransaction, LocalDate date) {
         if (getContext() == null) return;
+        if (com.example.budgetapp.util.ThemeConfig.isMiuixMode(requireContext())) {
+            if (existingTransaction != null) {
+                com.example.budgetapp.miuix.MiuixRecordEditorActivity.startForEdit(requireContext(), existingTransaction.id);
+            } else {
+                com.example.budgetapp.miuix.MiuixRecordEditorActivity.startForNew(requireContext(), date != null ? date : LocalDate.now());
+            }
+            return;
+        }
 
         AlertDialog.Builder builder = new AlertDialog.Builder(getContext());
         View dialogView = LayoutInflater.from(getContext()).inflate(R.layout.dialog_add_transaction, null);
+        com.example.budgetapp.miuix.MiuixViewStyler.applyToViewTree(requireContext(), dialogView);
         builder.setView(dialogView);
         AlertDialog dialog = builder.create();
         if (dialog.getWindow() != null) dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        com.example.budgetapp.miuix.MiuixViewStyler.applyHyperOsGlassWindow(requireContext(), dialog.getWindow());
 
         TextView tvDate = dialogView.findViewById(R.id.tv_dialog_date);
+        final TextView tvCategoryHint = dialogView.findViewById(R.id.tv_category_hint);
         RadioGroup rgType = dialogView.findViewById(R.id.rg_type);
         RecyclerView rvCategory = dialogView.findViewById(R.id.rv_category);
         EditText etAmount = dialogView.findViewById(R.id.et_amount);
@@ -934,7 +1036,7 @@ public class DetailsFragment extends Fragment {
             ivExcludeBudget.setVisibility(View.VISIBLE);
             Runnable updateDotUi = () -> {
                 if (isExcludedFromBudget[0]) {
-                    ivExcludeBudget.setColorFilter(ContextCompat.getColor(getContext(), R.color.app_blue));
+                    ivExcludeBudget.setColorFilter(com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(getContext(), R.color.app_blue));
                     ivExcludeBudget.setImageResource(R.drawable.ic_dot_filled);
                 } else {
                     ivExcludeBudget.setColorFilter(android.graphics.Color.parseColor("#888888"));
@@ -944,7 +1046,7 @@ public class DetailsFragment extends Fragment {
             updateDotUi.run();
 
             ivExcludeBudget.setOnClickListener(v -> {
-                v.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK);
+                com.example.budgetapp.util.HapticUtils.tap(v);
                 isExcludedFromBudget[0] = !isExcludedFromBudget[0];
                 updateDotUi.run();
                 Toast.makeText(getContext(), isExcludedFromBudget[0] ? "该笔账单将不计入预算" : "该笔账单正常计入预算", Toast.LENGTH_SHORT).show();
@@ -1066,6 +1168,8 @@ public class DetailsFragment extends Fragment {
             } else {
                 etCustomCategory.setVisibility(View.GONE);
             }
+            com.example.budgetapp.util.CategoryHintHelper.refresh(
+                    tvCategoryHint, selectedCategory[0], selectedSubCategory[0], etCustomCategory);
         });
 
         categoryAdapter.setOnCategoryLongClickListener(category -> {
@@ -1100,10 +1204,10 @@ public class DetailsFragment extends Fragment {
                     tvEmpty.setVisibility(View.GONE);
 
                     String currentSelectedSub = selectedSubCategory[0];
-                    int bgDefault = ContextCompat.getColor(getContext(), R.color.cat_unselected_bg);
-                    int bgChecked = ContextCompat.getColor(getContext(), R.color.app_blue);
-                    int textDefault = ContextCompat.getColor(getContext(), R.color.text_primary);
-                    int textChecked = ContextCompat.getColor(getContext(), R.color.cat_selected_text);
+                    int bgDefault = com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(getContext(), R.color.cat_unselected_bg);
+                    int bgChecked = com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(getContext(), R.color.app_blue);
+                    int textDefault = com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(getContext(), R.color.text_primary);
+                    int textChecked = com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(getContext(), R.color.cat_selected_text);
 
                     int[][] states = new int[][] { new int[] { android.R.attr.state_checked }, new int[] { } };
                     ColorStateList bgStateList = new ColorStateList(states, new int[] { bgChecked, bgDefault });
@@ -1130,6 +1234,8 @@ public class DetailsFragment extends Fragment {
                             categoryAdapter.setSelectedCategory(category);
                             selectedCategory[0] = category;
                             etCustomCategory.setVisibility(View.GONE);
+                            com.example.budgetapp.util.CategoryHintHelper.refresh(
+                                    tvCategoryHint, selectedCategory[0], selectedSubCategory[0], etCustomCategory);
                             subCatDialog.dismiss();
                         });
                         cgSubCategories.addView(chip);
@@ -1233,7 +1339,13 @@ public class DetailsFragment extends Fragment {
             } else {
                 etCustomCategory.setVisibility(View.GONE);
             }
+            com.example.budgetapp.util.CategoryHintHelper.refresh(
+                    tvCategoryHint, selectedCategory[0], selectedSubCategory[0], etCustomCategory);
         });
+
+        com.example.budgetapp.util.CategoryHintHelper.bindCustomWatcher(etCustomCategory, () ->
+                com.example.budgetapp.util.CategoryHintHelper.refresh(
+                        tvCategoryHint, selectedCategory[0], selectedSubCategory[0], etCustomCategory));
 
         if (existingTransaction != null) {
             btnSave.setText("保存修改");
@@ -1368,6 +1480,8 @@ public class DetailsFragment extends Fragment {
                     newT.excludeFromBudget = isExcludedFromBudget[0];
 
                     viewModel.addTransactionWithAssetSync(newT);
+                    com.example.budgetapp.util.BookkeepingToastHelper.show(
+                            getContext(), "手动记账", newT.type, newT.amount, newT.category, newT.subCategory, newT.remark);
                 }
                 dialog.dismiss();
             }
@@ -1381,6 +1495,10 @@ public class DetailsFragment extends Fragment {
                 }
             }
         });
+
+        // 打开时先渲染一次当前分类
+        com.example.budgetapp.util.CategoryHintHelper.refresh(
+                tvCategoryHint, selectedCategory[0], selectedSubCategory[0], etCustomCategory);
 
         dialog.show();
     }
@@ -1476,6 +1594,7 @@ public class DetailsFragment extends Fragment {
 
     private void showFilterDialog() {
         View v = LayoutInflater.from(requireContext()).inflate(R.layout.dialog_details_filter, null);
+        com.example.budgetapp.miuix.MiuixViewStyler.applyToViewTree(requireContext(), v);
         AlertDialog dialog = new AlertDialog.Builder(getContext()).setView(v).create();
         if (dialog.getWindow() != null) dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
 
@@ -1487,7 +1606,8 @@ public class DetailsFragment extends Fragment {
         TextView btnEndDate = v.findViewById(R.id.btn_end_date);
 
         Spinner spType = v.findViewById(R.id.sp_filter_type);
-        String[] types = {"全部", "支出", "收入", "加班"};
+        boolean hideOvertime = com.example.budgetapp.util.ThemeConfig.isHideOvertimeEnabled(requireContext());
+        String[] types = hideOvertime ? new String[]{"全部", "支出", "收入"} : new String[]{"全部", "支出", "收入", "加班"};
         ArrayAdapter<String> typeAdapter = new ArrayAdapter<>(requireContext(), R.layout.item_spinner_dropdown, types);
         typeAdapter.setDropDownViewResource(R.layout.item_spinner_dropdown);
         spType.setAdapter(typeAdapter);
@@ -1513,8 +1633,10 @@ public class DetailsFragment extends Fragment {
             spType.setSelection(1);
         } else if (currentFilter.type == 1) {
             spType.setSelection(2);
-        } else if (currentFilter.type == 2) {
+        } else if (currentFilter.type == 2 && !hideOvertime) {
             spType.setSelection(3);
+        } else {
+            spType.setSelection(0);
         }
 
         // 时间回显
@@ -1582,6 +1704,22 @@ public class DetailsFragment extends Fragment {
         java.util.Calendar calendar = java.util.Calendar.getInstance();
         if (currentMillis != null) {
             calendar.setTimeInMillis(currentMillis);
+        }
+
+        if (com.example.budgetapp.util.ThemeConfig.isMiuixMode(requireContext())) {
+            com.example.budgetapp.miuix.MiuixDatePickerHelper.showDatePicker(
+                    requireContext(),
+                    calendar.get(java.util.Calendar.YEAR),
+                    calendar.get(java.util.Calendar.MONTH) + 1,
+                    calendar.get(java.util.Calendar.DAY_OF_MONTH),
+                    (year, month, day) -> {
+                        java.util.Calendar selected = java.util.Calendar.getInstance();
+                        selected.set(year, month - 1, day, 0, 0, 0);
+                        selected.set(java.util.Calendar.MILLISECOND, 0);
+                        onDateSelected.accept(selected.getTimeInMillis());
+                    }
+            );
+            return;
         }
 
         com.google.android.material.bottomsheet.BottomSheetDialog dialog = new com.google.android.material.bottomsheet.BottomSheetDialog(requireContext());
@@ -1689,12 +1827,8 @@ public class DetailsFragment extends Fragment {
 
     @Override
     public void onDestroyView() {
-        // 移除监听器，防止内存泄漏
-        if (recyclerView != null && fabScrollListener != null) {
-            recyclerView.removeOnScrollListener(fabScrollListener);
-        }
-        if (recyclerView != null && fabGestureListener != null) {
-            recyclerView.removeOnItemTouchListener(fabGestureListener);
+        if (pagerAdapter != null) {
+            pagerAdapter.shutdown();
         }
         // 清空引用
         fabScrollListener = null;
@@ -1711,12 +1845,13 @@ public class DetailsFragment extends Fragment {
         View frameLayout = view;
         View rootLayout = view.findViewById(R.id.root_layout_details);
         TextView tvTopTitle = view.findViewById(R.id.tv_top_title);
-        RadioGroup rgTimeMode = view.findViewById(R.id.rg_time_mode);
-        androidx.core.widget.NestedScrollView scrollView = view.findViewById(R.id.scroll_view_details);
-        RecyclerView recyclerDetails = view.findViewById(R.id.recycler_details);
+        View headerHost = detailsHeaderView != null ? detailsHeaderView : view;
+        RadioGroup rgTimeMode = headerHost.findViewById(R.id.rg_time_mode);
+        View scrollView = view.findViewById(R.id.scroll_view_details);
+        View recyclerDetails = view.findViewById(R.id.vp_details_pages);
         com.google.android.material.floatingactionbutton.FloatingActionButton btnQuickRecord = view.findViewById(R.id.btn_quick_record_details);
-        TextView tvStatisticsSummary = view.findViewById(R.id.tv_statistics_summary);
-        View btnPrev = view.findViewById(R.id.btn_prev);
+        TextView tvStatisticsSummary = headerHost.findViewById(R.id.tv_statistics_summary);
+        View btnPrev = headerHost.findViewById(R.id.btn_prev);
         android.widget.LinearLayout llTimeControls = btnPrev != null ? (android.widget.LinearLayout) btnPrev.getParent() : null;
 
         if (isCustomBg) {
@@ -1762,7 +1897,7 @@ public class DetailsFragment extends Fragment {
 
             // 4. 快捷记账按钮：90% 透明度 (230) + 去除阴影
             if (btnQuickRecord != null) {
-                int fabColor = ContextCompat.getColor(requireContext(), R.color.app_blue);
+                int fabColor = com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(requireContext(), R.color.app_blue);
                 int translucentFab = androidx.core.graphics.ColorUtils.setAlphaComponent(fabColor, 230);
                 btnQuickRecord.setBackgroundTintList(ColorStateList.valueOf(translucentFab));
                 btnQuickRecord.setCompatElevation(0f);
@@ -1770,11 +1905,28 @@ public class DetailsFragment extends Fragment {
 
         } else {
             // ================= 恢复普通系统/日间/夜间模式 =================
-            if (frameLayout != null) frameLayout.setBackgroundResource(R.color.bar_background);
-            if (rootLayout != null) rootLayout.setBackgroundResource(R.color.bar_background);
-            if (tvTopTitle != null) tvTopTitle.setBackgroundResource(R.color.bar_background);
+            boolean isMiuix = com.example.budgetapp.util.ThemeConfig.isMiuixMode(requireContext());
+            boolean isMiuixCustomBg = com.example.budgetapp.util.ThemeConfig.isMiuixCustomBgActive(requireContext());
+            boolean miuixBlurTopBar = isMiuix && !isMiuixCustomBg
+                    && com.example.budgetapp.util.ThemeConfig.getMiuixTopBarStyle(requireContext())
+                    == com.example.budgetapp.util.ThemeConfig.MIUIX_TOPBAR_GRADIENT_BLUR;
+            if (isMiuixCustomBg) {
+                if (frameLayout != null) frameLayout.setBackgroundColor(Color.TRANSPARENT);
+                if (rootLayout != null) rootLayout.setBackgroundColor(Color.TRANSPARENT);
+                if (recyclerDetails != null) recyclerDetails.setBackgroundColor(Color.TRANSPARENT);
+            } else if (!isMiuix) {
+                if (frameLayout != null) frameLayout.setBackgroundResource(R.color.bar_background);
+                if (rootLayout != null) rootLayout.setBackgroundResource(R.color.bar_background);
+                if (recyclerDetails != null) recyclerDetails.setBackgroundResource(R.color.bar_background);
+            }
+            if (tvTopTitle != null) {
+                if (miuixBlurTopBar || isMiuixCustomBg) {
+                    tvTopTitle.setBackground(null);
+                } else if (!isMiuix) {
+                    tvTopTitle.setBackgroundResource(R.color.bar_background);
+                }
+            }
             if (scrollView != null) scrollView.setBackgroundColor(Color.TRANSPARENT);
-            if (recyclerDetails != null) recyclerDetails.setBackgroundResource(R.color.bar_background);
             if (llTimeControls != null) llTimeControls.setBackgroundColor(Color.TRANSPARENT);
 
             if (rgTimeMode != null) {
@@ -1789,36 +1941,49 @@ public class DetailsFragment extends Fragment {
                 }
             }
 
-            // 恢复统计信息文本：移除背景，恢复原有边距
+            // 恢复统计信息文本（Miuix 自定义背景模式下使用澎湃玻璃卡片）
             if (tvStatisticsSummary != null) {
-                tvStatisticsSummary.setBackground(null);
-                // 恢复原有的 margin，而不是 padding
-                int margin16dp = (int) android.util.TypedValue.applyDimension(
-                        android.util.TypedValue.COMPLEX_UNIT_DIP, 16, getResources().getDisplayMetrics());
-                int margin4dp = (int) android.util.TypedValue.applyDimension(
-                        android.util.TypedValue.COMPLEX_UNIT_DIP, 4, getResources().getDisplayMetrics());
-                int margin8dp = (int) android.util.TypedValue.applyDimension(
-                        android.util.TypedValue.COMPLEX_UNIT_DIP, 8, getResources().getDisplayMetrics());
-                
-                ViewGroup.MarginLayoutParams params = (ViewGroup.MarginLayoutParams) tvStatisticsSummary.getLayoutParams();
-                params.leftMargin = margin16dp;
-                params.rightMargin = margin16dp;
-                params.topMargin = margin4dp;
-                params.bottomMargin = margin8dp;
-                tvStatisticsSummary.setLayoutParams(params);
-                tvStatisticsSummary.setPadding(0, 0, 0, 0);
+                if (com.example.budgetapp.util.ThemeConfig.isMiuixCustomBgActive(requireContext())) {
+                    com.example.budgetapp.miuix.MiuixViewStyler.Palette palette =
+                            com.example.budgetapp.miuix.MiuixViewStyler.resolvePalette(requireContext());
+                    int padH = (int) android.util.TypedValue.applyDimension(
+                            android.util.TypedValue.COMPLEX_UNIT_DIP, 14, getResources().getDisplayMetrics());
+                    int padV = (int) android.util.TypedValue.applyDimension(
+                            android.util.TypedValue.COMPLEX_UNIT_DIP, 10, getResources().getDisplayMetrics());
+                    tvStatisticsSummary.setBackground(
+                            com.example.budgetapp.miuix.MiuixWallpaperGlass.createUniformGlassDrawable(
+                                    tvStatisticsSummary, palette, 16f, true, null
+                            )
+                    );
+                    tvStatisticsSummary.setPadding(padH, padV, padH, padV);
+                } else {
+                    tvStatisticsSummary.setBackground(null);
+                    int margin16dp = (int) android.util.TypedValue.applyDimension(
+                            android.util.TypedValue.COMPLEX_UNIT_DIP, 16, getResources().getDisplayMetrics());
+                    int margin4dp = (int) android.util.TypedValue.applyDimension(
+                            android.util.TypedValue.COMPLEX_UNIT_DIP, 4, getResources().getDisplayMetrics());
+                    int margin8dp = (int) android.util.TypedValue.applyDimension(
+                            android.util.TypedValue.COMPLEX_UNIT_DIP, 8, getResources().getDisplayMetrics());
+                    ViewGroup.MarginLayoutParams params = (ViewGroup.MarginLayoutParams) tvStatisticsSummary.getLayoutParams();
+                    params.leftMargin = margin16dp;
+                    params.rightMargin = margin16dp;
+                    params.topMargin = margin4dp;
+                    params.bottomMargin = margin8dp;
+                    tvStatisticsSummary.setLayoutParams(params);
+                    tvStatisticsSummary.setPadding(0, 0, 0, 0);
+                }
             }
 
             // 恢复快捷记账按钮：100% 不透明 + 去除阴影（统一去阴影风格）
             if (btnQuickRecord != null) {
-                int fabColor = ContextCompat.getColor(requireContext(), R.color.app_blue);
+                int fabColor = com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(requireContext(), R.color.app_blue);
                 btnQuickRecord.setBackgroundTintList(ColorStateList.valueOf(fabColor));
                 btnQuickRecord.setCompatElevation(0f);
             }
         }
 
-        // 刷新 RecyclerView 以应用列表项的背景变化
-        if (adapter != null) adapter.notifyDataSetChanged();
+        // 刷新翻页列表以应用列表项的背景变化
+        if (pagerAdapter != null) pagerAdapter.notifyDataSetChanged();
     }
 
     private void applyThemeBackground() {
@@ -1827,7 +1992,7 @@ public class DetailsFragment extends Fragment {
 
         SharedPreferences appPrefs = requireContext().getSharedPreferences("app_prefs", Context.MODE_PRIVATE);
         TextView tvTopTitle = view.findViewById(R.id.tv_top_title);
-        RecyclerView recyclerDetails = view.findViewById(R.id.recycler_details);
+        View recyclerDetails = view.findViewById(R.id.scroll_view_details);
 
         if (appPrefs.getInt("theme_mode", -1) == 3) {
             view.setBackgroundColor(Color.TRANSPARENT);
@@ -1844,6 +2009,9 @@ public class DetailsFragment extends Fragment {
      * 显示 FAB 按钮
      */
     private void showFab() {
+        if (getContext() != null && com.example.budgetapp.util.ThemeConfig.isMiuixMode(getContext())) {
+            return;
+        }
         if (btnQuickRecord != null && !btnQuickRecord.isShown()) {
             btnQuickRecord.show();
         }
@@ -1922,9 +2090,11 @@ public class DetailsFragment extends Fragment {
     private void showDateDetailDialog(LocalDate date) {
         AlertDialog.Builder builder = new AlertDialog.Builder(getContext());
         View dialogView = LayoutInflater.from(getContext()).inflate(R.layout.dialog_transaction_list, null);
+        com.example.budgetapp.miuix.MiuixViewStyler.applyToViewTree(requireContext(), dialogView);
         builder.setView(dialogView);
         AlertDialog dialog = builder.create();
         if (dialog.getWindow() != null) dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        com.example.budgetapp.miuix.MiuixViewStyler.applyHyperOsGlassWindow(requireContext(), dialog.getWindow());
 
         currentDetailDialog = dialog;
 
@@ -1961,7 +2131,12 @@ public class DetailsFragment extends Fragment {
         updateDetailDialogData(date);
 
         dialogView.findViewById(R.id.btn_add_transaction).setOnClickListener(v -> showAddOrEditDialog(null, date));
-        dialogView.findViewById(R.id.btn_add_overtime).setOnClickListener(v -> { dialog.dismiss(); showOvertimeDialog(date); });
+        View btnAddOvertime = dialogView.findViewById(R.id.btn_add_overtime);
+        if (com.example.budgetapp.util.ThemeConfig.isHideOvertimeEnabled(requireContext())) {
+            btnAddOvertime.setVisibility(View.GONE);
+        } else {
+            btnAddOvertime.setOnClickListener(v -> { dialog.dismiss(); showOvertimeDialog(date); });
+        }
         dialogView.findViewById(R.id.btn_close_dialog).setOnClickListener(v -> dialog.dismiss());
         dialog.setOnDismissListener(d -> {
             currentDetailAdapter = null;
@@ -1978,9 +2153,11 @@ public class DetailsFragment extends Fragment {
         if (getContext() == null) return;
         AlertDialog.Builder builder = new AlertDialog.Builder(getContext());
         View view = LayoutInflater.from(getContext()).inflate(R.layout.dialog_confirm_delete, null);
+        com.example.budgetapp.miuix.MiuixViewStyler.applyToViewTree(requireContext(), view);
         builder.setView(view);
         AlertDialog dialog = builder.create();
         if (dialog.getWindow() != null) dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        com.example.budgetapp.miuix.MiuixViewStyler.applyHyperOsGlassWindow(requireContext(), dialog.getWindow());
 
         TextView tvMsg = view.findViewById(R.id.tv_dialog_message);
         if (tvMsg != null) {
@@ -2062,9 +2239,9 @@ public class DetailsFragment extends Fragment {
                     currentDetailSummaryTextView.setVisibility(View.VISIBLE);
                     double dayBalance = dayIncome - dayExpense;
 
-                    int colorExpense = ContextCompat.getColor(getContext(), R.color.expense_green);
-                    int colorIncome = ContextCompat.getColor(getContext(), R.color.income_red);
-                    int colorBalance = ContextCompat.getColor(getContext(), R.color.app_blue);
+                    int colorExpense = com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(getContext(), R.color.expense_green);
+                    int colorIncome = com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(getContext(), R.color.income_red);
+                    int colorBalance = com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(getContext(), R.color.app_blue);
 
                     android.text.SpannableStringBuilder ssb = new android.text.SpannableStringBuilder();
 
@@ -2100,9 +2277,11 @@ public class DetailsFragment extends Fragment {
     private void showOvertimeDialog(LocalDate date) {
         AlertDialog.Builder builder = new AlertDialog.Builder(requireContext());
         View view = getLayoutInflater().inflate(R.layout.dialog_add_overtime, null);
+        com.example.budgetapp.miuix.MiuixViewStyler.applyToViewTree(requireContext(), view);
         builder.setView(view);
         AlertDialog dialog = builder.create();
         if (dialog.getWindow() != null) dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        com.example.budgetapp.miuix.MiuixViewStyler.applyHyperOsGlassWindow(requireContext(), dialog.getWindow());
 
         EditText etRate = view.findViewById(R.id.et_hourly_rate);
         EditText etDuration = view.findViewById(R.id.et_duration);

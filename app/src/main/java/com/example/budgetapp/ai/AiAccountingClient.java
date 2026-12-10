@@ -62,6 +62,65 @@ public class AiAccountingClient {
         return parseDrafts(context, reply);
     }
 
+    /**
+     * 轻量纯文本补全接口（供小爱记账自定义分类对齐等场景复用用户已配置的文本模型）
+     */
+    public String completeText(String systemPrompt, String userContent) throws Exception {
+        return completeTextFast(systemPrompt, userContent, 0);
+    }
+
+    /**
+     * 低延迟纯文本补全接口：限制 max_tokens 并采用较短超时，适用于简单 JSON 分类任务
+     */
+    public String completeTextFast(String systemPrompt, String userContent, int maxTokens) throws Exception {
+        ensureTextReady();
+        return chatWithEndpoint(
+                config.textModel,
+                config.getEffectiveTextBaseUrl(),
+                config.getEffectiveTextApiKey(),
+                systemPrompt,
+                new JSONObject().put("role", "user").put("content", userContent),
+                maxTokens
+        );
+    }
+
+    /**
+     * 基于本机账本真实数据的 AI 查账问答接口（支持最近多轮上下文）
+     */
+    public String answerLedgerQuestion(Context context, String question, String ledgerContext, List<String[]> recentQaHistory) throws Exception {
+        ensureTextReady();
+        String systemPrompt = "你是 柏芸记账 个人记账与查账助手。请严格依据下面提供的【本机账本真实数据】回答用户的查账、统计、预算与资产问题。\n"
+                + "规则：\n"
+                + "1. 严禁编造数据中不存在的账单、金额或日期；若数据中没有相关记录，请如实说明。\n"
+                + "2. 输出采用清晰易读的轻量 Markdown 结构：\n"
+                + "   - 开头先用 1 句话给出核心结论（关键金额或百分比用 **加粗**）。\n"
+                + "   - 分点展开时，每个要点用「### 1. 简短标题」开头，要点之间空一行；每个要点下用 1~2 条简短「- 」说明（每条尽量 1~2 句话，不要写大段文字）。\n"
+                + "   - 重要金额、占比、日期用 **加粗** 突出；如有优化建议，集中在最后的「### 建议」中给出 1~2 条具体可执行的做法。\n"
+                + "3. 整体精炼克制（一般控制在 150~350 字），不要输出 JSON 代码块或宽表格。\n\n"
+                + ledgerContext;
+
+        JSONArray messages = new JSONArray();
+        messages.put(new JSONObject().put("role", "system").put("content", systemPrompt));
+        if (recentQaHistory != null) {
+            int start = Math.max(0, recentQaHistory.size() - 3);
+            for (int i = start; i < recentQaHistory.size(); i++) {
+                String[] pair = recentQaHistory.get(i);
+                if (pair != null && pair.length >= 2) {
+                    messages.put(new JSONObject().put("role", "user").put("content", pair[0]));
+                    messages.put(new JSONObject().put("role", "assistant").put("content", pair[1]));
+                }
+            }
+        }
+        messages.put(new JSONObject().put("role", "user").put("content", question));
+
+        return chatMessagesWithEndpoint(
+                config.textModel,
+                config.getEffectiveTextBaseUrl(),
+                config.getEffectiveTextApiKey(),
+                messages
+        );
+    }
+
     public List<TransactionDraft> parseVisionImage(Context context, String prompt, byte[] imageBytes, String mimeType) throws Exception {
         ensureVisionReady();
         String base64 = Base64.encodeToString(imageBytes, Base64.NO_WRAP);
@@ -222,15 +281,58 @@ public class AiAccountingClient {
     }
 
     private String chatWithEndpoint(String model, String baseUrl, String apiKey, String systemPrompt, JSONObject userMessage) throws Exception {
+        return chatWithEndpoint(model, baseUrl, apiKey, systemPrompt, userMessage, 0);
+    }
+
+    private String chatWithEndpoint(String model, String baseUrl, String apiKey, String systemPrompt, JSONObject userMessage, int maxTokens) throws Exception {
         HttpURLConnection connection = openConnectionWithEndpoint(resolveUrlWithBase(baseUrl, "/chat/completions"), apiKey, true);
+        if (maxTokens > 0) {
+            connection.setConnectTimeout(6000);
+            connection.setReadTimeout(12000);
+        }
         connection.setDoOutput(true);
 
         JSONObject payload = new JSONObject();
         payload.put("model", model);
         payload.put("temperature", 0.1);
+        if (maxTokens > 0) {
+            payload.put("max_tokens", maxTokens);
+        }
         JSONArray messages = new JSONArray();
         messages.put(new JSONObject().put("role", "system").put("content", systemPrompt));
         messages.put(userMessage);
+        payload.put("messages", messages);
+
+        byte[] bytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+        connection.getOutputStream().write(bytes);
+        connection.getOutputStream().flush();
+        connection.getOutputStream().close();
+
+        int responseCode = connection.getResponseCode();
+        String response = readResponse(connection, responseCode);
+        if (responseCode < 200 || responseCode >= 300) {
+            throw new IOException(buildHttpError(responseCode, response));
+        }
+
+        JSONObject root = new JSONObject(response);
+        JSONArray choices = root.optJSONArray("choices");
+        if (choices == null || choices.length() == 0) {
+            throw new IOException("AI 接口返回成功，但没有 choices。");
+        }
+        JSONObject message = choices.getJSONObject(0).optJSONObject("message");
+        if (message == null) {
+            throw new IOException("AI 接口返回成功，但缺少 message。");
+        }
+        return flattenContent(message.opt("content"));
+    }
+
+    private String chatMessagesWithEndpoint(String model, String baseUrl, String apiKey, JSONArray messages) throws Exception {
+        HttpURLConnection connection = openConnectionWithEndpoint(resolveUrlWithBase(baseUrl, "/chat/completions"), apiKey, true);
+        connection.setDoOutput(true);
+
+        JSONObject payload = new JSONObject();
+        payload.put("model", model);
+        payload.put("temperature", 0.2);
         payload.put("messages", messages);
 
         byte[] bytes = payload.toString().getBytes(StandardCharsets.UTF_8);

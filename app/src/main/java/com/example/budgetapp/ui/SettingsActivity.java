@@ -49,6 +49,7 @@ public class SettingsActivity extends AppCompatActivity {
     private List<Transaction> allTransactions = new ArrayList<>();
     private List<AssetAccount> allAssets = new ArrayList<>();
     private SwitchCompat switchMinimalist;
+    private boolean attachedMiuixMode = false;
 
     // --- 查重辅助方法 开始 ---
     private boolean isDuplicateAsset(AssetAccount a, List<AssetAccount> existingList) {
@@ -422,6 +423,23 @@ public class SettingsActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+
+        financeViewModel = new ViewModelProvider(this).get(FinanceViewModel.class);
+        financeViewModel.getAllTransactions().observe(this, list -> allTransactions = list);
+        financeViewModel.getAllAssets().observe(this, list -> allAssets = list);
+
+        if (com.example.budgetapp.util.ThemeConfig.isMiuixMode(this)) {
+            attachedMiuixMode = true;
+            com.example.budgetapp.miuix.MiuixSettingsEntry.attach(this, new com.example.budgetapp.miuix.MiuixSettingsCallbacks() {
+                @Override
+                public void onBackupAction(String actionKey) {
+                    handleMiuixBackupAction(actionKey);
+                }
+            });
+            return;
+        }
+        attachedMiuixMode = false;
+
         setContentView(R.layout.activity_settings);
 
         View rootView = findViewById(R.id.settings_root);
@@ -434,10 +452,6 @@ public class SettingsActivity extends AppCompatActivity {
             v.setPadding(originalPaddingLeft + insets.left, originalPaddingTop + insets.top, originalPaddingRight + insets.right, originalPaddingBottom + insets.bottom);
             return WindowInsetsCompat.CONSUMED;
         });
-
-        financeViewModel = new ViewModelProvider(this).get(FinanceViewModel.class);
-        financeViewModel.getAllTransactions().observe(this, list -> allTransactions = list);
-        financeViewModel.getAllAssets().observe(this, list -> allAssets = list);
 
         findViewById(R.id.btn_category_setting).setOnClickListener(v -> startActivity(new Intent(this, CategorySettingsActivity.class)));
 
@@ -487,10 +501,72 @@ public class SettingsActivity extends AppCompatActivity {
             startActivity(new Intent(this, SecuritySettingsActivity.class));
         });
 
+        // 演示数据开关逻辑
+        SwitchCompat switchDemoMode = findViewById(R.id.switch_demo_mode);
+        if (switchDemoMode != null) {
+            switchDemoMode.setChecked(com.example.budgetapp.util.DemoModeManager.isDemoMode(this));
+            switchDemoMode.setOnCheckedChangeListener((buttonView, isChecked) -> {
+                buttonView.setEnabled(false);
+                com.example.budgetapp.util.HapticUtils.toggle(buttonView, isChecked);
+                if (isChecked) {
+                    com.example.budgetapp.util.DemoModeManager.enableDemoMode(this, () -> {
+                        Toast.makeText(this, "已切换至演示数据", Toast.LENGTH_SHORT).show();
+                        com.example.budgetapp.util.DemoModeManager.restartToMain(this);
+                    });
+                } else {
+                    com.example.budgetapp.util.DemoModeManager.disableDemoMode(this, () -> {
+                        Toast.makeText(this, "已恢复原有数据", Toast.LENGTH_SHORT).show();
+                        com.example.budgetapp.util.DemoModeManager.restartToMain(this);
+                    });
+                }
+            });
+        }
+
         // 新增：点击进入关于页面
         findViewById(R.id.btn_about).setOnClickListener(v -> {
             startActivity(new Intent(this, AboutActivity.class));
         });
+
+        // 振动开关逻辑（点击整行可细分控制各类控件振动）
+        SwitchCompat switchHaptic = findViewById(R.id.switch_haptic);
+        if (switchHaptic != null) {
+            switchHaptic.setChecked(com.example.budgetapp.util.HapticUtils.isEnabled(this));
+            switchHaptic.setOnCheckedChangeListener((buttonView, isChecked) -> {
+                com.example.budgetapp.util.HapticUtils.setEnabled(this, isChecked);
+                if (isChecked) {
+                    com.example.budgetapp.util.HapticUtils.toggle(buttonView, true);
+                }
+            });
+            if (switchHaptic.getParent() instanceof View) {
+                ((View) switchHaptic.getParent()).setOnClickListener(v -> showHapticScopeDialog(v));
+            }
+        }
+
+        // 隐藏加班逻辑
+        View btnOvertimeSetting = findViewById(R.id.btn_overtime_setting);
+        View dividerOvertimeSetting = findViewById(R.id.divider_overtime_setting);
+        boolean isHideOvertime = com.example.budgetapp.util.ThemeConfig.isHideOvertimeEnabled(this);
+        if (btnOvertimeSetting != null) {
+            btnOvertimeSetting.setVisibility(isHideOvertime ? View.GONE : View.VISIBLE);
+        }
+        if (dividerOvertimeSetting != null) {
+            dividerOvertimeSetting.setVisibility(isHideOvertime ? View.GONE : View.VISIBLE);
+        }
+        SwitchCompat switchHideOvertime = findViewById(R.id.switch_hide_overtime);
+        if (switchHideOvertime != null) {
+            switchHideOvertime.setChecked(isHideOvertime);
+            switchHideOvertime.setOnCheckedChangeListener((buttonView, isChecked) -> {
+                com.example.budgetapp.util.HapticUtils.toggle(buttonView, isChecked);
+                com.example.budgetapp.util.ThemeConfig.setHideOvertimeEnabled(this, isChecked);
+                if (btnOvertimeSetting != null) {
+                    btnOvertimeSetting.setVisibility(isChecked ? View.GONE : View.VISIBLE);
+                }
+                if (dividerOvertimeSetting != null) {
+                    dividerOvertimeSetting.setVisibility(isChecked ? View.GONE : View.VISIBLE);
+                }
+                Toast.makeText(this, isChecked ? "已隐藏加班元素" : "已显示加班元素", Toast.LENGTH_SHORT).show();
+            });
+        }
 
         // 极简模式逻辑
         SharedPreferences prefs = getSharedPreferences("app_prefs", MODE_PRIVATE);
@@ -498,14 +574,67 @@ public class SettingsActivity extends AppCompatActivity {
         boolean isMinimalist = prefs.getBoolean("minimalist_mode", false);
         switchMinimalist.setChecked(isMinimalist);
         switchMinimalist.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            com.example.budgetapp.util.HapticUtils.toggle(buttonView, isChecked);
             prefs.edit().putBoolean("minimalist_mode", isChecked).apply();
             Toast.makeText(this, isChecked ? "极简模式已开启" : "极简模式已关闭", Toast.LENGTH_SHORT).show();
         });
+
+        // 统一备注与资产原色（传统模式开关）
+        SwitchCompat switchUnifiedRemark = findViewById(R.id.switch_unified_remark);
+        if (switchUnifiedRemark != null) {
+            switchUnifiedRemark.setChecked(com.example.budgetapp.util.ThemeConfig.isUnifiedRemarkPrefEnabled(this));
+            switchUnifiedRemark.setOnCheckedChangeListener((buttonView, isChecked) -> {
+                com.example.budgetapp.util.HapticUtils.toggle(buttonView, isChecked);
+                com.example.budgetapp.util.ThemeConfig.setUnifiedRemarkPrefEnabled(this, isChecked);
+            });
+        }
+
+        // 账单备注单行显示开关
+        SwitchCompat switchSingleLineRemark = findViewById(R.id.switch_single_line_remark);
+        if (switchSingleLineRemark != null) {
+            switchSingleLineRemark.setChecked(com.example.budgetapp.util.ThemeConfig.isSingleLineRemarkEnabled(this));
+            switchSingleLineRemark.setOnCheckedChangeListener((buttonView, isChecked) -> {
+                com.example.budgetapp.util.HapticUtils.toggle(buttonView, isChecked);
+                com.example.budgetapp.util.ThemeConfig.setSingleLineRemarkEnabled(this, isChecked);
+            });
+        }
 
         // 检查是否已激活
         boolean isActivated = prefs.getBoolean("is_premium_activated", false);
         if (!isActivated) {
             showActivationDialog(prefs);
+        }
+    }
+
+    private void showHapticScopeDialog(View anchor) {
+        if (!com.example.budgetapp.util.HapticUtils.isEnabled(this)) {
+            Toast.makeText(this, "请先开启总振动开关", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        com.example.budgetapp.util.HapticUtils.Scope[] scopes = com.example.budgetapp.util.HapticUtils.Scope.values();
+        String[] labels = new String[scopes.length];
+        boolean[] checked = new boolean[scopes.length];
+        for (int i = 0; i < scopes.length; i++) {
+            labels[i] = scopes[i].getTitle();
+            checked[i] = com.example.budgetapp.util.HapticUtils.isScopeFlagEnabled(this, scopes[i]);
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("振动控件细分")
+                .setMultiChoiceItems(labels, checked, (dialog, which, isChecked) -> {
+                    com.example.budgetapp.util.HapticUtils.setScopeEnabled(this, scopes[which], isChecked);
+                    if (isChecked) {
+                        com.example.budgetapp.util.HapticUtils.preview(anchor, scopes[which]);
+                    }
+                })
+                .setPositiveButton("完成", null)
+                .show();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (com.example.budgetapp.util.ThemeConfig.isMiuixMode(this) != attachedMiuixMode) {
+            recreate();
         }
     }
 
@@ -866,6 +995,78 @@ public class SettingsActivity extends AppCompatActivity {
         }
     }
 
+    private void handleMiuixBackupAction(String key) {
+        final String[] excelTypes = {
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "application/vnd.ms-excel", "text/csv", "text/plain", "*/*"};
+        final String[] csvTypes = {"text/csv", "text/plain", "application/vnd.ms-excel", "*/*"};
+        final String[] jsonTypes = {"application/json", "text/plain", "*/*"};
+        switch (key) {
+            case "export_zip": {
+                SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault());
+                exportLauncher.launch("柏芸记账 " + sdf.format(new Date()).replace(":", "-") + ".zip");
+                break;
+            }
+            case "import_zip":
+                importLauncher.launch(new String[]{"application/zip"});
+                break;
+            case "export_excel": {
+                SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd", Locale.getDefault());
+                exportExcelLauncher.launch("柏芸记账_账单_" + sdf.format(new Date()) + ".csv");
+                break;
+            }
+            case "import_excel":
+                importExcelLauncher.launch(excelTypes);
+                break;
+            case "export_category": {
+                SimpleDateFormat sdf = new SimpleDateFormat("yyyyMMdd", Locale.getDefault());
+                exportCategoryJsonLauncher.launch("柏芸记账_分类预设_" + sdf.format(new Date()) + ".json");
+                break;
+            }
+            case "import_category":
+                importCategoryJsonLauncher.launch(jsonTypes);
+                break;
+            case "import_external":
+                importExternalJsonLauncher.launch(jsonTypes);
+                break;
+            case "import_beecount":
+                importBeeCountLauncher.launch(excelTypes);
+                break;
+            case "import_yimu":
+                importYimuLauncher.launch(excelTypes);
+                break;
+            case "import_kapi":
+                importKapiLauncher.launch(new String[]{
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        "application/vnd.ms-excel", "*/*"});
+                break;
+            case "import_xiaoqing":
+                importXiaoqingLauncher.launch(new String[]{"text/csv", "text/plain", "*/*"});
+                break;
+            case "import_feiya":
+                importFeiyaLauncher.launch(new String[]{"text/csv", "text/plain", "*/*"});
+                break;
+            case "import_verifin":
+                importVerifinLauncher.launch(new String[]{
+                        "application/zip", "application/x-zip-compressed",
+                        "application/json", "text/plain", "*/*"});
+                break;
+            case "import_xiaomi":
+                importXiaomiLauncher.launch(new String[]{
+                        "application/vnd.ms-excel",
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "*/*"});
+                break;
+            case "import_wechat":
+                importWeChatLauncher.launch(csvTypes);
+                break;
+            case "import_alipay":
+                importAlipayLauncher.launch(excelTypes);
+                break;
+            default:
+                break;
+        }
+    }
+
     private void showBackupOptions() {
         AlertDialog.Builder builder = new AlertDialog.Builder(this);
         View view = LayoutInflater.from(this).inflate(R.layout.dialog_backup_options, null);
@@ -901,7 +1102,7 @@ public class SettingsActivity extends AppCompatActivity {
         view.findViewById(R.id.tv_export).setOnClickListener(v -> {
             SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault());
             String timeStr = sdf.format(new Date()).replace(":", "-");
-            String fileName = "Tally " + timeStr + ".zip";
+            String fileName = "柏芸记账 " + timeStr + ".zip";
             exportLauncher.launch(fileName);
             dialog.dismiss();
         });
@@ -909,7 +1110,7 @@ public class SettingsActivity extends AppCompatActivity {
         view.findViewById(R.id.tv_export_excel).setOnClickListener(v -> {
             SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd", Locale.getDefault());
             String timeStr = sdf.format(new Date());
-            String fileName = "Tally_账单_" + timeStr + ".csv";
+            String fileName = "柏芸记账_账单_" + timeStr + ".csv";
             exportExcelLauncher.launch(fileName);
             dialog.dismiss();
         });
@@ -1007,7 +1208,7 @@ public class SettingsActivity extends AppCompatActivity {
         if (tvExportCategory != null) {
             tvExportCategory.setOnClickListener(v -> {
                 SimpleDateFormat sdf = new SimpleDateFormat("yyyyMMdd", Locale.getDefault());
-                String fileName = "Tally_分类预设_" + sdf.format(new Date()) + ".json";
+                String fileName = "柏芸记账_分类预设_" + sdf.format(new Date()) + ".json";
                 exportCategoryJsonLauncher.launch(fileName);
                 dialog.dismiss();
             });
@@ -1038,16 +1239,17 @@ public class SettingsActivity extends AppCompatActivity {
         }
 
         android.widget.RadioGroup rgTheme = view.findViewById(R.id.rg_theme);
-        SharedPreferences prefs = getSharedPreferences("app_prefs", MODE_PRIVATE);
-        int currentMode = prefs.getInt("theme_mode", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM);
+        int currentMode = com.example.budgetapp.util.ThemeConfig.getThemeMode(this);
 
-        // 新增对 mode == 3 (自定义背景) 的判断
+        // 新增对 mode == 3 (自定义背景) 与 mode == 4 (Miuix) 的判断
         if (currentMode == AppCompatDelegate.MODE_NIGHT_NO) {
             rgTheme.check(R.id.rb_day_mode);
         } else if (currentMode == AppCompatDelegate.MODE_NIGHT_YES) {
             rgTheme.check(R.id.rb_night_mode);
-        } else if (currentMode == 3) {
+        } else if (currentMode == com.example.budgetapp.util.ThemeConfig.THEME_MODE_CUSTOM_BG) {
             rgTheme.check(R.id.rb_custom_bg);
+        } else if (currentMode == com.example.budgetapp.util.ThemeConfig.THEME_MODE_MIUIX) {
+            rgTheme.check(R.id.rb_miuix_mode);
         } else {
             rgTheme.check(R.id.rb_follow_system);
         }
@@ -1065,16 +1267,20 @@ public class SettingsActivity extends AppCompatActivity {
                 selectedMode = AppCompatDelegate.MODE_NIGHT_NO;
             } else if (checkedId == R.id.rb_night_mode) {
                 selectedMode = AppCompatDelegate.MODE_NIGHT_YES;
+            } else if (checkedId == R.id.rb_miuix_mode) {
+                selectedMode = com.example.budgetapp.util.ThemeConfig.THEME_MODE_MIUIX;
             }
 
-            // 用户如果切回了普通的主题模式，清除自定义背景标识
-            prefs.edit()
-                    .putInt("theme_mode", selectedMode)
-                    // 可以选择保留之前选中的 URI，也可以不处理，只要 theme_mode 变了就行
-                    .apply();
+            com.example.budgetapp.util.ThemeConfig.setThemeMode(this, selectedMode);
 
-            AppCompatDelegate.setDefaultNightMode(selectedMode);
-            view.postDelayed(dialog::dismiss, 200);
+            final int finalSelectedMode = selectedMode;
+            com.example.budgetapp.util.ThemeConfig.applyNightMode(this);
+            view.postDelayed(() -> {
+                dialog.dismiss();
+                if (finalSelectedMode == com.example.budgetapp.util.ThemeConfig.THEME_MODE_MIUIX) {
+                    recreate();
+                }
+            }, 200);
         });
 
         view.findViewById(R.id.btn_cancel_theme).setOnClickListener(v -> dialog.dismiss());
@@ -1139,8 +1345,16 @@ public class SettingsActivity extends AppCompatActivity {
         }
 
         android.widget.RadioGroup rgDisplay = view.findViewById(R.id.rg_default_display);
+        View rbOvertime = view.findViewById(R.id.rb_display_overtime);
+        boolean hideOvertime = com.example.budgetapp.util.ThemeConfig.isHideOvertimeEnabled(this);
+        if (rbOvertime != null) {
+            rbOvertime.setVisibility(hideOvertime ? View.GONE : View.VISIBLE);
+        }
         SharedPreferences prefs = getSharedPreferences("app_prefs", MODE_PRIVATE);
         int currentMode = prefs.getInt("default_record_mode", 0);
+        if (hideOvertime && currentMode >= 3) {
+            currentMode = 0;
+        }
 
         switch (currentMode) {
             case 1: rgDisplay.check(R.id.rb_display_income); break;
