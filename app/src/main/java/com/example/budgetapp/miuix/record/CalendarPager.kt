@@ -64,6 +64,8 @@ private val referenceStart = LocalDate.of(2000, 1, 3)
 private val referenceMonth = YearMonth.from(referenceStart)
 private const val referencePage = 12_000
 private const val pageCount = 24_001
+private val calendarCellShape = RoundedCornerShape(11.dp)
+private val calendarCellCorner = 11.dp
 internal val recordCalendarMonths = referenceMonth.minusMonths(referencePage.toLong())..
     referenceMonth.plusMonths((pageCount - 1 - referencePage).toLong())
 
@@ -131,13 +133,15 @@ internal fun CalendarPager(
     onSelectDate: (LocalDate) -> Unit,
 ) {
     Box(Modifier.fillMaxSize()) {
-        // Keep both pagers prepared so crossing the week anchor never creates an empty grid.
+        // Only keep the weekly pager mounted when in week mode or folding toward week mode.
         CalendarPages(
             motion, false, !weekly, selection, today, summaries, dailyBudgets, lunar, filter, renewalItems, onPageDate, onSelectDate
         )
-        CalendarPages(
-            motion, true, weekly, selection, today, summaries, dailyBudgets, lunar, filter, renewalItems, onPageDate, onSelectDate
-        )
+        if (weekly || motion.fold > 0.02f) {
+            CalendarPages(
+                motion, true, weekly, selection, today, summaries, dailyBudgets, lunar, filter, renewalItems, onPageDate, onSelectDate
+            )
+        }
     }
 }
 
@@ -163,6 +167,8 @@ private fun CalendarPages(
         !state.isScrollInProgress && state.settledPage == index
     val activeDate by rememberUpdatedState(selectedDate)
     val selectPage by rememberUpdatedState(onPageDate)
+    val currentOnSelectDate by rememberUpdatedState(onSelectDate)
+    val stableOnSelectDate = remember { { date: LocalDate -> currentOnSelectDate(date) } }
     val isVisible by rememberUpdatedState(visible)
     LaunchedEffect(index, state) {
         if (state.settledPage != index) state.scrollToPage(index)
@@ -196,7 +202,7 @@ private fun CalendarPages(
         val rows = if (weekly) 1 else monthRows(month)
         CalendarGrid(
             motion, first, month, rows, visible, selectedDate, today, summaries, dailyBudgets, lunar, filter, renewalItems,
-            animateOutline, onSelectDate
+            animateOutline, stableOnSelectDate
         )
     }
 }
@@ -232,9 +238,10 @@ private fun CalendarGrid(
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
                     repeat(7) { column ->
                         val date = dates[row * 7 + column]
+                        val isSelected = date == selectedDate
                         CalendarDay(
-                            Modifier.weight(1f), date, month, selectedDate, today, summaries[date], dailyBudgets[date],
-                            filter, lunar[date].orEmpty(), date in renewals, visible, animateOutline, onSelectDate
+                            Modifier.weight(1f), date, month, isSelected, today, summaries[date], dailyBudgets[date],
+                            filter, lunar[date].orEmpty(), date in renewals, visible, isSelected && animateOutline, onSelectDate
                         )
                     }
                 }
@@ -264,7 +271,7 @@ private fun CalendarDay(
     modifier: Modifier,
     date: LocalDate,
     month: YearMonth,
-    selectedDate: LocalDate,
+    selected: Boolean,
     today: LocalDate,
     summary: RecordCalendarTotals?,
     dailyBudget: RecordDayBudget?,
@@ -280,7 +287,6 @@ private fun CalendarDay(
     val accent = colors.primary
     val onAccent = colors.onPrimary
     val current = YearMonth.from(date) == month
-    val selected = date == selectedDate
     val isToday = date == today
     val budget = dailyBudget?.takeIf { current && date.isBefore(today) }
     val budgetColor = when (budget?.exceeded) {
@@ -296,10 +302,12 @@ private fun CalendarDay(
         else -> summary?.balance
     } ?: 0.0
     val showAmount = abs(amount) > 0.001
-    val secondary = when {
-        !showAmount -> lunar
-        filter == 4 -> String.format(Locale.US, "%.1fh", amount)
-        else -> String.format(Locale.US, "%.2f", amount).let { if (it.length <= 6) it else it.substringBefore('.') }
+    val secondary = remember(showAmount, filter, amount, lunar) {
+        when {
+            !showAmount -> lunar
+            filter == 4 -> String.format(Locale.US, "%.1fh", amount)
+            else -> String.format(Locale.US, "%.2f", amount).let { if (it.length <= 6) it else it.substringBefore('.') }
+        }
     }
     val primaryColor = when {
         isToday -> onAccent
@@ -316,8 +324,6 @@ private fun CalendarDay(
         amount > 0 -> FinanceColors.incomeRed
         else -> FinanceColors.expenseGreen
     }
-    val corner = 11.dp
-    val shape = RoundedCornerShape(corner)
     val outlineTarget = if (selected && !isToday) 1f else 0f
     val animateSelection = outlineTarget > 0f && animateOutline
     val animatedOutline by animateFloatAsState(
@@ -327,7 +333,7 @@ private fun CalendarDay(
     )
     Box(
         modifier.fillMaxSize().padding(horizontal = 3.dp, vertical = 3.dp)
-            .clip(shape)
+            .clip(calendarCellShape)
             .then(
                 when {
                     isToday -> Modifier.background(accent.copy(alpha = if (current) 1f else 0.56f))
@@ -339,7 +345,7 @@ private fun CalendarDay(
                 val progress = if (animateSelection) animatedOutline else outlineTarget
                 val selectionScale = 0.88f + 0.12f * progress
                 val cellScale = if (budget != null && !selected) 1f else selectionScale
-                val cornerRadiusPx = corner.toPx()
+                val cornerRadiusPx = calendarCellCorner.toPx()
                 if (budget != null) {
                     scale(cellScale) {
                         drawRoundRect(color = budgetColor, cornerRadius = CornerRadius(cornerRadiusPx))
