@@ -80,10 +80,13 @@ public class SelectToSpeakService extends AccessibilityService {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private static volatile boolean isWindowShowing = false;
+    private static volatile boolean isConfirmActivityVisible = false;
+    private static volatile long lastWindowLaunchTime = 0;
+    private volatile boolean scanPending = false;
     private View windowRootView;
     private View keepAliveView;
     private long lastRecordTime = 0;
-    private String lastContentSignature = "";
+    private static volatile String lastContentSignature = "";
 
     private static volatile long lastWindowDismissTime = 0;
 
@@ -134,6 +137,7 @@ public class SelectToSpeakService extends AccessibilityService {
     private final Runnable scanRunnable = new Runnable() {
         @Override
         public void run() {
+            scanPending = false;
             try {
                 if (config != null && !config.isEnabled()) return;
 
@@ -384,10 +388,22 @@ public class SelectToSpeakService extends AccessibilityService {
             detectWeChatVerifyTransitionFromEvent(event);
         }
 
-        handler.removeCallbacks(scanRunnable);
-        if (isWindowShowing) return;
+        if (isWindowShowing) {
+            boolean actuallyActive = isConfirmActivityVisible
+                    || com.example.budgetapp.ui.MinimizedAutoTrackHandle.isShowing()
+                    || (System.currentTimeMillis() - lastWindowLaunchTime) < 1500L;
+            if (actuallyActive) {
+                return;
+            }
+            // 自愈：若弹窗 Activity 已被系统/手势划掉但未触发回调，自动释放锁
+            isWindowShowing = false;
+            com.example.budgetapp.ui.AutoTrackConfirmState.getInstance().clear();
+        }
 
-        handler.postDelayed(scanRunnable, 300);
+        if (!scanPending) {
+            scanPending = true;
+            handler.postDelayed(scanRunnable, 150);
+        }
     }
 
     private void scanAndAnalyze(AccessibilityNodeInfo node, String currentPackageName) {
@@ -661,6 +677,7 @@ public class SelectToSpeakService extends AccessibilityService {
             com.example.budgetapp.ui.AutoTrackConfirmState.getInstance()
                     .reset(amount, type, category, note, matchedAssetId, initialSymbol, transactionTime);
             isWindowShowing = true;
+            lastWindowLaunchTime = System.currentTimeMillis();
 
             Intent intent = new Intent(this, com.example.budgetapp.ui.AutoTrackConfirmActivity.class);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
@@ -683,13 +700,21 @@ public class SelectToSpeakService extends AccessibilityService {
             String sym = isCurrencyEnabled ? state.currencySymbol : "¥";
             amountDisplay = sym + amt;
         }
+        String leafCategory = !android.text.TextUtils.isEmpty(state.subCategory)
+                ? state.subCategory.trim()
+                : (!android.text.TextUtils.isEmpty(state.category) ? state.category.trim() : "");
+        if (!leafCategory.isEmpty()) {
+            amountDisplay = amountDisplay.isEmpty()
+                    ? leafCategory
+                    : (amountDisplay + " · " + leafCategory);
+        }
         com.example.budgetapp.ui.MinimizedAutoTrackHandle.show(
                 appContext,
                 amountDisplay,
                 () -> {
-                    dismissMinimizedHandle();
                     Intent intent = new Intent(appContext, com.example.budgetapp.ui.AutoTrackConfirmActivity.class);
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+                    intent.putExtra("extra_from_peek", true);
                     appContext.startActivity(intent);
                 },
                 SelectToSpeakService::dismissAutoTrackSession
@@ -700,10 +725,19 @@ public class SelectToSpeakService extends AccessibilityService {
         com.example.budgetapp.ui.MinimizedAutoTrackHandle.dismiss();
     }
 
+    public static void setConfirmActivityVisible(boolean visible) {
+        isConfirmActivityVisible = visible;
+    }
+
+    public static void clearLastContentSignature() {
+        lastContentSignature = "";
+    }
+
     public static void dismissAutoTrackSession() {
         dismissMinimizedHandle();
         com.example.budgetapp.ui.AutoTrackConfirmState.getInstance().clear();
         isWindowShowing = false;
+        isConfirmActivityVisible = false;
         lastWindowDismissTime = System.currentTimeMillis();
     }
 
@@ -743,6 +777,7 @@ public class SelectToSpeakService extends AccessibilityService {
             }
 
             isWindowShowing = true;
+            lastWindowLaunchTime = System.currentTimeMillis();
 
             EditText etAmount = floatView.findViewById(R.id.et_window_amount);
             Button btnCurrency = floatView.findViewById(R.id.btn_window_currency);
