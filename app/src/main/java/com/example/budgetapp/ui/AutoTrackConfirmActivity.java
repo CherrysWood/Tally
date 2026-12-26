@@ -586,7 +586,6 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
                         isExcludedFromBudget
                 );
                 SelectToSpeakService.dismissAutoTrackSession();
-                Toast.makeText(this, "已记账", Toast.LENGTH_SHORT).show();
                 finish();
                 overridePendingTransition(0, 0);
             } catch (Exception e) {
