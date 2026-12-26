@@ -14,6 +14,7 @@ import java.util.Calendar;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -58,6 +59,192 @@ public final class SimpleExcelReader {
             return readXls(bytes);
         }
         throw new IOException("Unsupported Excel file signature");
+    }
+
+    /**
+     * 读取工作簿中的所有工作表（按工作表顺序返回 name -> rows）。
+     * 兼容 .xlsx (OOXML ZIP) 与 .xls (OLE2 BIFF8)。
+     */
+    public static Map<String, List<List<String>>> readAllSheets(InputStream in) throws Exception {
+        if (in == null) {
+            throw new IOException("Empty input stream");
+        }
+        byte[] bytes = readAllBytes(in);
+        if (bytes.length < 4) {
+            throw new IOException("File too small to be an Excel workbook");
+        }
+        if (bytes[0] == 0x50 && bytes[1] == 0x4B) {
+            return readAllSheetsXlsx(bytes);
+        }
+        if ((bytes[0] & 0xFF) == 0xD0 && (bytes[1] & 0xFF) == 0xCF
+                && (bytes[2] & 0xFF) == 0x11 && (bytes[3] & 0xFF) == 0xE0) {
+            return readAllSheetsXls(bytes);
+        }
+        throw new IOException("Unsupported Excel file signature");
+    }
+
+    private static Map<String, List<List<String>>> readAllSheetsXls(byte[] bytes) throws Exception {
+        Map<String, List<List<String>>> result = new LinkedHashMap<>();
+        WorkbookSettings settings = new WorkbookSettings();
+        settings.setSuppressWarnings(true);
+        settings.setEncoding("UTF-8");
+
+        SimpleDateFormat utcDateFmt = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault());
+        utcDateFmt.setTimeZone(TimeZone.getTimeZone("UTC"));
+
+        Workbook wb = null;
+        try {
+            wb = Workbook.getWorkbook(new ByteArrayInputStream(bytes), settings);
+            int sheetCount = wb.getNumberOfSheets();
+            for (int s = 0; s < sheetCount; s++) {
+                Sheet sheet = wb.getSheet(s);
+                List<List<String>> rows = new ArrayList<>();
+                int numRows = sheet.getRows();
+                int numCols = sheet.getColumns();
+                for (int r = 0; r < numRows; r++) {
+                    List<String> row = new ArrayList<>(numCols);
+                    for (int c = 0; c < numCols; c++) {
+                        Cell cell = sheet.getCell(c, r);
+                        if (cell == null) {
+                            row.add("");
+                        } else if (cell.getType() == CellType.DATE) {
+                            Date d = ((DateCell) cell).getDate();
+                            row.add(d != null ? utcDateFmt.format(d) : "");
+                        } else if (cell.getType() == CellType.NUMBER) {
+                            row.add(String.valueOf(((NumberCell) cell).getValue()));
+                        } else {
+                            String txt = cell.getContents();
+                            row.add(txt != null ? txt.trim() : "");
+                        }
+                    }
+                    rows.add(row);
+                }
+                String name = sheet.getName() != null ? sheet.getName().trim() : ("Sheet" + (s + 1));
+                result.put(name, rows);
+            }
+        } finally {
+            if (wb != null) {
+                try {
+                    wb.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return result;
+    }
+
+    private static Map<String, List<List<String>>> readAllSheetsXlsx(byte[] bytes) throws Exception {
+        byte[] sharedStringsBytes = null;
+        byte[] stylesBytes = null;
+        byte[] workbookBytes = null;
+        byte[] relsBytes = null;
+        Map<String, byte[]> worksheetsByPath = new LinkedHashMap<>();
+
+        try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(bytes))) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                String name = entry.getName();
+                String lower = name != null ? name.toLowerCase(Locale.ROOT).replace('\\', '/') : "";
+                if ("xl/sharedstrings.xml".equals(lower)) {
+                    sharedStringsBytes = readAllBytes(zis);
+                } else if ("xl/styles.xml".equals(lower)) {
+                    stylesBytes = readAllBytes(zis);
+                } else if ("xl/workbook.xml".equals(lower)) {
+                    workbookBytes = readAllBytes(zis);
+                } else if ("xl/_rels/workbook.xml.rels".equals(lower)) {
+                    relsBytes = readAllBytes(zis);
+                } else if (lower.startsWith("xl/worksheets/") && lower.endsWith(".xml")) {
+                    worksheetsByPath.put(lower, readAllBytes(zis));
+                }
+                zis.closeEntry();
+            }
+        }
+
+        if (worksheetsByPath.isEmpty()) {
+            throw new IOException("No worksheet found in xlsx archive");
+        }
+
+        List<String> sharedStrings = (sharedStringsBytes != null)
+                ? parseSharedStrings(sharedStringsBytes)
+                : new ArrayList<>();
+        Set<Integer> dateStyleIndices = (stylesBytes != null)
+                ? parseDateStyleIndices(stylesBytes)
+                : new HashSet<>();
+
+        Map<String, String> relTargets = parseWorkbookRels(relsBytes);
+        List<String[]> sheetEntries = parseWorkbookSheetNames(workbookBytes);
+
+        Map<String, List<List<String>>> result = new LinkedHashMap<>();
+        if (!sheetEntries.isEmpty()) {
+            for (String[] pair : sheetEntries) {
+                String sheetName = pair[0];
+                String rId = pair[1];
+                String target = relTargets.get(rId);
+                if (target == null) continue;
+                String norm = target.toLowerCase(Locale.ROOT).replace('\\', '/');
+                if (norm.startsWith("/")) norm = norm.substring(1);
+                if (!norm.startsWith("xl/")) norm = "xl/" + norm;
+                byte[] sheetBytes = worksheetsByPath.get(norm);
+                if (sheetBytes != null) {
+                    result.put(sheetName, parseSheetXml(sheetBytes, sharedStrings, dateStyleIndices));
+                }
+            }
+        }
+
+        if (result.isEmpty()) {
+            int idx = 1;
+            for (Map.Entry<String, byte[]> e : worksheetsByPath.entrySet()) {
+                result.put("Sheet" + idx++, parseSheetXml(e.getValue(), sharedStrings, dateStyleIndices));
+            }
+        }
+        return result;
+    }
+
+    private static Map<String, String> parseWorkbookRels(byte[] xmlBytes) {
+        Map<String, String> map = new HashMap<>();
+        if (xmlBytes == null) return map;
+        try {
+            XmlPullParser parser = Xml.newPullParser();
+            parser.setInput(new ByteArrayInputStream(xmlBytes), "UTF-8");
+            int event = parser.getEventType();
+            while (event != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.START_TAG && "Relationship".equals(parser.getName())) {
+                    String id = parser.getAttributeValue(null, "Id");
+                    String target = parser.getAttributeValue(null, "Target");
+                    if (id != null && target != null) {
+                        map.put(id, target);
+                    }
+                }
+                event = parser.next();
+            }
+        } catch (Throwable ignored) {
+        }
+        return map;
+    }
+
+    private static List<String[]> parseWorkbookSheetNames(byte[] xmlBytes) {
+        List<String[]> list = new ArrayList<>();
+        if (xmlBytes == null) return list;
+        try {
+            XmlPullParser parser = Xml.newPullParser();
+            parser.setInput(new ByteArrayInputStream(xmlBytes), "UTF-8");
+            int event = parser.getEventType();
+            while (event != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.START_TAG && "sheet".equals(parser.getName())) {
+                    String name = parser.getAttributeValue(null, "name");
+                    String rId = parser.getAttributeValue("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id");
+                    if (rId == null) {
+                        rId = parser.getAttributeValue(null, "r:id");
+                    }
+                    if (name != null && rId != null) {
+                        list.add(new String[]{name.trim(), rId});
+                    }
+                }
+                event = parser.next();
+            }
+        } catch (Throwable ignored) {
+        }
+        return list;
     }
 
     public static String cellAt(List<String> row, int idx) {

@@ -1469,6 +1469,454 @@ public class BackupManager {
         return data;
     }
     // ============================================================================================
+    // 小星记账账单导入 (同时支持 Excel .xlsx/.xls 多 Sheet 导出与 CSV 模板，基于轻量 SimpleExcelReader)
+    // ============================================================================================
+    public static BackupData importFromXiaoXing(Context context, Uri uri, List<AssetAccount> allAssets) throws Exception {
+        byte[] header = new byte[4];
+        int readLen = 0;
+        try (InputStream is = context.getContentResolver().openInputStream(uri)) {
+            if (is != null) {
+                readLen = is.read(header);
+            }
+        }
+
+        boolean isZipXlsx = readLen >= 2 && header[0] == 0x50 && header[1] == 0x4B;
+        boolean isOleXls = readLen >= 4 && (header[0] & 0xFF) == 0xD0 && (header[1] & 0xFF) == 0xCF
+                && (header[2] & 0xFF) == 0x11 && (header[3] & 0xFF) == 0xE0;
+
+        if (isZipXlsx || isOleXls) {
+            return parseXiaoXingExcel(context, uri, allAssets);
+        }
+
+        BackupData data = parseXiaoXingCsvWithEncoding(context, uri, "GBK", allAssets);
+        if (data.records == null || data.records.isEmpty()) {
+            data = parseXiaoXingCsvWithEncoding(context, uri, "UTF-8", allAssets);
+        }
+        return data;
+    }
+
+    private static BackupData parseXiaoXingExcel(Context context, Uri uri, List<AssetAccount> allAssets) throws Exception {
+        List<Transaction> transactions = new ArrayList<>();
+        List<AssetAccount> newAssetsToCreate = new ArrayList<>();
+        Map<String, Integer> newAssetMap = new HashMap<>();
+
+        List<String> expCats = new ArrayList<>(CategoryManager.getExpenseCategories(context));
+        List<String> incCats = new ArrayList<>(CategoryManager.getIncomeCategories(context));
+        Map<String, List<String>> subCatMap = buildExistingSubCatMap(context, expCats, incCats);
+
+        int[] maxAssetIdHolder = new int[]{getMaxAssetId(allAssets)};
+
+        Map<String, List<List<String>>> sheets;
+        try (InputStream inputStream = context.getContentResolver().openInputStream(uri)) {
+            sheets = SimpleExcelReader.readAllSheets(inputStream);
+        }
+
+        List<List<String>> expenseSheet = sheets.get("支出");
+        if (expenseSheet != null) {
+            parseXiaoXingExcelSheet(context, expenseSheet, 0, allAssets, newAssetMap, newAssetsToCreate,
+                    maxAssetIdHolder, expCats, incCats, subCatMap, transactions);
+        }
+
+        List<List<String>> incomeSheet = sheets.get("收入");
+        if (incomeSheet != null) {
+            parseXiaoXingExcelSheet(context, incomeSheet, 1, allAssets, newAssetMap, newAssetsToCreate,
+                    maxAssetIdHolder, expCats, incCats, subCatMap, transactions);
+        }
+
+        List<List<String>> transferSheet = sheets.get("转账");
+        if (transferSheet != null) {
+            parseXiaoXingExcelTransferSheet(transferSheet, allAssets, newAssetMap, newAssetsToCreate,
+                    maxAssetIdHolder, transactions);
+        }
+
+        BackupData data = new BackupData(transactions, newAssetsToCreate);
+        data.expenseCategories = expCats;
+        data.incomeCategories = incCats;
+        data.subCategoryMap = subCatMap;
+        return data;
+    }
+
+    private static void parseXiaoXingExcelSheet(
+            Context context,
+            List<List<String>> sheetRows,
+            int txType,
+            List<AssetAccount> allAssets,
+            Map<String, Integer> newAssetMap,
+            List<AssetAccount> newAssetsToCreate,
+            int[] maxAssetIdHolder,
+            List<String> expCats,
+            List<String> incCats,
+            Map<String, List<String>> subCatMap,
+            List<Transaction> transactions) {
+
+        int dateIdx = -1, catIdx = -1, subCatIdx = -1, amountIdx = -1, accountIdx = -1;
+        int currencyIdx = -1, merchantIdx = -1, budgetIdx = -1, remarkIdx = -1;
+        boolean headerFound = false;
+        SimpleDateFormat noteSdf = new SimpleDateFormat("MM-dd HH:mm", Locale.getDefault());
+
+        for (List<String> row : sheetRows) {
+            if (row == null || row.isEmpty()) continue;
+            if (!headerFound) {
+                for (int i = 0; i < row.size(); i++) {
+                    String h = SimpleExcelReader.cellAt(row, i).trim();
+                    if ("支出日期".equals(h) || "收入日期".equals(h) || "日期".equals(h)) dateIdx = i;
+                    else if ("支出大类".equals(h) || "收入大类".equals(h) || "大类".equals(h)) catIdx = i;
+                    else if ("支出小类".equals(h) || "收入小类".equals(h) || "小类".equals(h)) subCatIdx = i;
+                    else if ("支出金额".equals(h) || "收入金额".equals(h) || "金额".equals(h)) amountIdx = i;
+                    else if ("支出账户".equals(h) || "收入账户".equals(h) || "账户".equals(h)) accountIdx = i;
+                    else if ("币种".equals(h)) currencyIdx = i;
+                    else if ("商家".equals(h)) merchantIdx = i;
+                    else if ("预算统计设置".equals(h)) budgetIdx = i;
+                    else if ("备注".equals(h)) remarkIdx = i;
+                }
+                if (dateIdx != -1 && amountIdx != -1) {
+                    headerFound = true;
+                }
+                continue;
+            }
+
+            String dateStr = SimpleExcelReader.cellAt(row, dateIdx).trim();
+            String amountStr = SimpleExcelReader.cellAt(row, amountIdx).trim();
+            if (TextUtils.isEmpty(dateStr) || TextUtils.isEmpty(amountStr)) continue;
+
+            double amount = Math.abs(parseDoubleSafe(amountStr));
+            if (amount <= 0) continue;
+
+            Transaction t = new Transaction();
+            t.type = txType;
+            t.amount = amount;
+
+            Date dateObj = parseFlexibleDate(dateStr);
+            t.date = dateObj.getTime();
+
+            String remark = (remarkIdx != -1) ? SimpleExcelReader.cellAt(row, remarkIdx).trim() : "";
+            String merchant = (merchantIdx != -1) ? SimpleExcelReader.cellAt(row, merchantIdx).trim() : "";
+            if (TextUtils.isEmpty(remark) && !TextUtils.isEmpty(merchant)) {
+                remark = merchant;
+            }
+            t.remark = remark;
+            t.note = noteSdf.format(dateObj);
+
+            String category = (catIdx != -1) ? SimpleExcelReader.cellAt(row, catIdx).trim() : "";
+            String subCategory = (subCatIdx != -1) ? SimpleExcelReader.cellAt(row, subCatIdx).trim() : "";
+            if (TextUtils.isEmpty(category) && !TextUtils.isEmpty(subCategory)) {
+                category = subCategory;
+                subCategory = "";
+            }
+            if (TextUtils.isEmpty(category)) category = "其它";
+
+            List<String> targetList = (txType == 1) ? incCats : expCats;
+            if (!targetList.contains(category)) targetList.add(category);
+            if (!TextUtils.isEmpty(subCategory)) {
+                List<String> subs = subCatMap.get(category);
+                if (subs == null) {
+                    subs = new ArrayList<>(CategoryManager.getSubCategories(context, category));
+                    subCatMap.put(category, subs);
+                }
+                if (!subs.contains(subCategory)) subs.add(subCategory);
+            }
+            t.category = category;
+            t.subCategory = subCategory;
+
+            String accountName = (accountIdx != -1) ? SimpleExcelReader.cellAt(row, accountIdx).trim() : "";
+            t.assetId = resolveOrCreateAssetId(accountName, allAssets, newAssetMap, newAssetsToCreate, maxAssetIdHolder);
+
+            String currencyName = (currencyIdx != -1) ? SimpleExcelReader.cellAt(row, currencyIdx).trim() : "";
+            t.currencySymbol = mapXiaoXingCurrency(currencyName);
+
+            if (budgetIdx != -1) {
+                String budgetSetting = SimpleExcelReader.cellAt(row, budgetIdx).trim();
+                t.excludeFromBudget = "不计入预算".equals(budgetSetting);
+            }
+
+            transactions.add(t);
+        }
+    }
+
+    private static void parseXiaoXingExcelTransferSheet(
+            List<List<String>> sheetRows,
+            List<AssetAccount> allAssets,
+            Map<String, Integer> newAssetMap,
+            List<AssetAccount> newAssetsToCreate,
+            int[] maxAssetIdHolder,
+            List<Transaction> transactions) {
+
+        int dateIdx = -1, subCatIdx = -1, amountIdx = -1, currencyIdx = -1;
+        int fromAccIdx = -1, toAccIdx = -1, remarkIdx = -1;
+        boolean headerFound = false;
+
+        for (List<String> row : sheetRows) {
+            if (row == null || row.isEmpty()) continue;
+            if (!headerFound) {
+                for (int i = 0; i < row.size(); i++) {
+                    String h = SimpleExcelReader.cellAt(row, i).trim();
+                    if ("转账日期".equals(h) || "日期".equals(h)) dateIdx = i;
+                    else if ("转账类别".equals(h)) subCatIdx = i;
+                    else if ("金额".equals(h)) amountIdx = i;
+                    else if ("币种".equals(h)) currencyIdx = i;
+                    else if ("转出账户".equals(h)) fromAccIdx = i;
+                    else if ("转入账户".equals(h)) toAccIdx = i;
+                    else if ("备注".equals(h)) remarkIdx = i;
+                }
+                if (dateIdx != -1 && amountIdx != -1) {
+                    headerFound = true;
+                }
+                continue;
+            }
+
+            String dateStr = SimpleExcelReader.cellAt(row, dateIdx).trim();
+            String amountStr = SimpleExcelReader.cellAt(row, amountIdx).trim();
+            if (TextUtils.isEmpty(dateStr) || TextUtils.isEmpty(amountStr)) continue;
+
+            double amount = Math.abs(parseDoubleSafe(amountStr));
+            if (amount <= 0) continue;
+
+            Transaction t = new Transaction();
+            t.type = 2;
+            t.amount = amount;
+            t.date = parseFlexibleDate(dateStr).getTime();
+            t.category = "资产互转";
+            t.subCategory = (subCatIdx != -1) ? SimpleExcelReader.cellAt(row, subCatIdx).trim() : "";
+
+            String fromAcc = (fromAccIdx != -1) ? SimpleExcelReader.cellAt(row, fromAccIdx).trim() : "默认账户";
+            String toAcc = (toAccIdx != -1) ? SimpleExcelReader.cellAt(row, toAccIdx).trim() : "未知账户";
+            if (TextUtils.isEmpty(fromAcc)) fromAcc = "默认账户";
+            if (TextUtils.isEmpty(toAcc)) toAcc = "未知账户";
+
+            t.assetId = resolveOrCreateAssetId(fromAcc, allAssets, newAssetMap, newAssetsToCreate, maxAssetIdHolder);
+            if (!"未知账户".equals(toAcc)) {
+                t.targetAssetId = resolveOrCreateAssetId(toAcc, allAssets, newAssetMap, newAssetsToCreate, maxAssetIdHolder);
+            }
+
+            String remark = (remarkIdx != -1) ? SimpleExcelReader.cellAt(row, remarkIdx).trim() : "";
+            t.remark = remark;
+            t.note = TextUtils.isEmpty(remark) ? (fromAcc + " -> " + toAcc) : (fromAcc + " -> " + toAcc + " (" + remark + ")");
+
+            String currencyName = (currencyIdx != -1) ? SimpleExcelReader.cellAt(row, currencyIdx).trim() : "";
+            t.currencySymbol = mapXiaoXingCurrency(currencyName);
+
+            transactions.add(t);
+        }
+    }
+
+    private static BackupData parseXiaoXingCsvWithEncoding(Context context, Uri uri, String charsetName, List<AssetAccount> allAssets) throws Exception {
+        List<Transaction> transactions = new ArrayList<>();
+        List<AssetAccount> newAssetsToCreate = new ArrayList<>();
+        Map<String, Integer> newAssetMap = new HashMap<>();
+
+        List<String> expCats = new ArrayList<>(CategoryManager.getExpenseCategories(context));
+        List<String> incCats = new ArrayList<>(CategoryManager.getIncomeCategories(context));
+        Map<String, List<String>> subCatMap = buildExistingSubCatMap(context, expCats, incCats);
+
+        int[] maxAssetIdHolder = new int[]{getMaxAssetId(allAssets)};
+
+        try (InputStream inputStream = context.getContentResolver().openInputStream(uri);
+             BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream, charsetName))) {
+
+            String line;
+            boolean isDataSection = false;
+            SimpleDateFormat noteSdf = new SimpleDateFormat("MM-dd HH:mm", Locale.getDefault());
+
+            int typeIdx = -1, dateIdx = -1, catIdx = -1, subCatIdx = -1, amountIdx = -1;
+            int acc1Idx = -1, acc2Idx = -1, remarkIdx = -1, currencyIdx = -1, merchantIdx = -1;
+
+            while ((line = reader.readLine()) != null) {
+                if (line.startsWith("\ufeff")) line = line.substring(1);
+                if (TextUtils.isEmpty(line.trim())) continue;
+
+                if (!isDataSection && line.contains("类型") && line.contains("日期") && line.contains("金额")) {
+                    isDataSection = true;
+                    List<String> headers = parseCsvLine(line);
+                    for (int i = 0; i < headers.size(); i++) {
+                        String h = headers.get(i).trim();
+                        if ("类型".equals(h)) typeIdx = i;
+                        else if ("日期".equals(h)) dateIdx = i;
+                        else if ("大类".equals(h)) catIdx = i;
+                        else if ("小类".equals(h)) subCatIdx = i;
+                        else if ("金额".equals(h)) amountIdx = i;
+                        else if ("账户".equals(h)) acc1Idx = i;
+                        else if ("账户2".equals(h)) acc2Idx = i;
+                        else if ("备注".equals(h)) remarkIdx = i;
+                        else if ("币种".equals(h)) currencyIdx = i;
+                        else if ("商家".equals(h)) merchantIdx = i;
+                    }
+                    continue;
+                }
+
+                if (!isDataSection) continue;
+
+                List<String> tokens = parseCsvLine(line);
+                int maxRequiredIdx = Math.max(Math.max(typeIdx, dateIdx), amountIdx);
+                if (typeIdx == -1 || dateIdx == -1 || amountIdx == -1 || tokens.size() <= maxRequiredIdx) {
+                    continue;
+                }
+
+                String typeStr = tokens.get(typeIdx).trim();
+                if (!"支出".equals(typeStr) && !"收入".equals(typeStr) && !"转账".equals(typeStr)) {
+                    continue;
+                }
+
+                double amount = Math.abs(parseDoubleSafe(tokens.get(amountIdx)));
+                if (amount <= 0) continue;
+
+                Date dateObj = parseFlexibleDate(tokens.get(dateIdx).trim());
+                Transaction t = new Transaction();
+                t.date = dateObj.getTime();
+                t.amount = amount;
+
+                String remark = (remarkIdx != -1 && remarkIdx < tokens.size()) ? tokens.get(remarkIdx).trim() : "";
+                String merchant = (merchantIdx != -1 && merchantIdx < tokens.size()) ? tokens.get(merchantIdx).trim() : "";
+                if ("/".equals(remark)) remark = "";
+                if ("/".equals(merchant)) merchant = "";
+                if (TextUtils.isEmpty(remark) && !TextUtils.isEmpty(merchant)) {
+                    remark = merchant;
+                }
+                t.remark = remark;
+
+                String acc1 = (acc1Idx != -1 && acc1Idx < tokens.size()) ? tokens.get(acc1Idx).trim() : "";
+                String acc2 = (acc2Idx != -1 && acc2Idx < tokens.size()) ? tokens.get(acc2Idx).trim() : "";
+                if ("/".equals(acc1)) acc1 = "";
+                if ("/".equals(acc2)) acc2 = "";
+
+                if ("转账".equals(typeStr)) {
+                    t.type = 2;
+                    t.category = "资产互转";
+                    String subCategory = (subCatIdx != -1 && subCatIdx < tokens.size()) ? tokens.get(subCatIdx).trim() : "";
+                    t.subCategory = "/".equals(subCategory) ? "" : subCategory;
+                    String fromAcc = TextUtils.isEmpty(acc1) ? "默认账户" : acc1;
+                    String toAcc = TextUtils.isEmpty(acc2) ? "未知账户" : acc2;
+                    t.assetId = resolveOrCreateAssetId(fromAcc, allAssets, newAssetMap, newAssetsToCreate, maxAssetIdHolder);
+                    if (!"未知账户".equals(toAcc)) {
+                        t.targetAssetId = resolveOrCreateAssetId(toAcc, allAssets, newAssetMap, newAssetsToCreate, maxAssetIdHolder);
+                    }
+                    t.note = TextUtils.isEmpty(remark) ? (fromAcc + " -> " + toAcc) : (fromAcc + " -> " + toAcc + " (" + remark + ")");
+                } else {
+                    t.type = "收入".equals(typeStr) ? 1 : 0;
+                    t.note = noteSdf.format(dateObj);
+
+                    String category = (catIdx != -1 && catIdx < tokens.size()) ? tokens.get(catIdx).trim() : "";
+                    String subCategory = (subCatIdx != -1 && subCatIdx < tokens.size()) ? tokens.get(subCatIdx).trim() : "";
+                    if ("/".equals(category)) category = "";
+                    if ("/".equals(subCategory)) subCategory = "";
+
+                    if (TextUtils.isEmpty(category) && !TextUtils.isEmpty(subCategory)) {
+                        category = subCategory;
+                        subCategory = "";
+                    }
+                    if (TextUtils.isEmpty(category)) category = "其它";
+
+                    List<String> targetList = (t.type == 1) ? incCats : expCats;
+                    if (!targetList.contains(category)) targetList.add(category);
+                    if (!TextUtils.isEmpty(subCategory)) {
+                        List<String> subs = subCatMap.get(category);
+                        if (subs == null) {
+                            subs = new ArrayList<>(CategoryManager.getSubCategories(context, category));
+                            subCatMap.put(category, subs);
+                        }
+                        if (!subs.contains(subCategory)) subs.add(subCategory);
+                    }
+                    t.category = category;
+                    t.subCategory = subCategory;
+                    t.assetId = resolveOrCreateAssetId(acc1, allAssets, newAssetMap, newAssetsToCreate, maxAssetIdHolder);
+                }
+
+                String currencyName = (currencyIdx != -1 && currencyIdx < tokens.size()) ? tokens.get(currencyIdx).trim() : "";
+                t.currencySymbol = mapXiaoXingCurrency(currencyName);
+                transactions.add(t);
+            }
+        }
+
+        BackupData data = new BackupData(transactions, newAssetsToCreate);
+        data.expenseCategories = expCats;
+        data.incomeCategories = incCats;
+        data.subCategoryMap = subCatMap;
+        return data;
+    }
+
+    private static Map<String, List<String>> buildExistingSubCatMap(Context context, List<String> expCats, List<String> incCats) {
+        Map<String, List<String>> subCatMap = new HashMap<>();
+        for (String cat : expCats) {
+            List<String> subs = CategoryManager.getSubCategories(context, cat);
+            if (subs != null && !subs.isEmpty()) subCatMap.put(cat, new ArrayList<>(subs));
+        }
+        for (String cat : incCats) {
+            List<String> subs = CategoryManager.getSubCategories(context, cat);
+            if (subs != null && !subs.isEmpty()) subCatMap.put(cat, new ArrayList<>(subs));
+        }
+        return subCatMap;
+    }
+
+    private static int getMaxAssetId(List<AssetAccount> allAssets) {
+        int maxId = 0;
+        if (allAssets != null) {
+            for (AssetAccount a : allAssets) {
+                if (a.id > maxId) maxId = a.id;
+            }
+        }
+        return maxId;
+    }
+
+    private static int resolveOrCreateAssetId(
+            String accountName,
+            List<AssetAccount> allAssets,
+            Map<String, Integer> newAssetMap,
+            List<AssetAccount> newAssetsToCreate,
+            int[] maxAssetIdHolder) {
+
+        if (TextUtils.isEmpty(accountName) || "/".equals(accountName) || "无账户".equals(accountName)) {
+            return 0;
+        }
+        int matchedId = matchAssetId(accountName, allAssets);
+        if (matchedId != 0) {
+            return matchedId;
+        }
+        Integer existingNewId = newAssetMap.get(accountName);
+        if (existingNewId != null) {
+            return existingNewId;
+        }
+        maxAssetIdHolder[0]++;
+        int newId = maxAssetIdHolder[0];
+        AssetAccount newAsset = new AssetAccount(accountName, 0.0, 0);
+        newAsset.id = newId;
+        newAssetsToCreate.add(newAsset);
+        newAssetMap.put(accountName, newId);
+        return newId;
+    }
+
+    private static Date parseFlexibleDate(String rawDate) {
+        if (TextUtils.isEmpty(rawDate)) return new Date();
+        String normalized = rawDate.trim().replace("/", "-");
+        String[] patterns = new String[]{
+                "yyyy-M-d H:m:s",
+                "yyyy-M-d H:m",
+                "yyyy-M-d"
+        };
+        for (String pattern : patterns) {
+            try {
+                SimpleDateFormat sdf = new SimpleDateFormat(pattern, Locale.getDefault());
+                Date d = sdf.parse(normalized);
+                if (d != null) return d;
+            } catch (Exception ignored) {
+            }
+        }
+        return new Date();
+    }
+
+    private static String mapXiaoXingCurrency(String currencyName) {
+        if (TextUtils.isEmpty(currencyName) || "人民币".equals(currencyName) || "/".equals(currencyName)) {
+            return "¥";
+        }
+        if (currencyName.contains("美元")) return "$";
+        if (currencyName.contains("欧元")) return "€";
+        if (currencyName.contains("英镑")) return "£";
+        if (currencyName.contains("港币") || currencyName.contains("港元")) return "HK$";
+        if (currencyName.contains("台币")) return "NT$";
+        if (currencyName.contains("日元")) return "JP¥";
+        if (currencyName.contains("韩元")) return "₩";
+        return "¥";
+    }
+
+    // ============================================================================================
     // 飞鸭记账账单导入 (支持 CSV)
     // ============================================================================================
     public static BackupData importFromFeiya(Context context, Uri uri, List<AssetAccount> allAssets) throws Exception {

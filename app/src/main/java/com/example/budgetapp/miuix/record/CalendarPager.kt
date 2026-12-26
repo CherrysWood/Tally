@@ -143,13 +143,15 @@ internal fun CalendarPager(
     onSelectDate: (LocalDate) -> Unit,
 ) {
     Box(Modifier.fillMaxSize()) {
-        // Keep both pagers prepared so crossing the week anchor never creates an empty grid.
+        // Only keep the weekly pager mounted when in week mode or folding toward week mode.
         CalendarPages(
             motion, false, !weekly, selection, today, data, filter, dayTransition, onPageDate, onSelectDate
         )
-        CalendarPages(
-            motion, true, weekly, selection, today, data, filter, dayTransition, onPageDate, onSelectDate
-        )
+        if (weekly || motion.fold > 0.02f) {
+            CalendarPages(
+                motion, true, weekly, selection, today, data, filter, dayTransition, onPageDate, onSelectDate
+            )
+        }
     }
 }
 
@@ -173,6 +175,8 @@ private fun CalendarPages(
         !state.isScrollInProgress && state.settledPage == index
     val activeDate by rememberUpdatedState(selectedDate)
     val selectPage by rememberUpdatedState(onPageDate)
+    val currentOnSelectDate by rememberUpdatedState(onSelectDate)
+    val stableOnSelectDate = remember { { date: LocalDate -> currentOnSelectDate(date) } }
     val isVisible by rememberUpdatedState(visible)
     LaunchedEffect(index, state) {
         if (state.settledPage != index) state.scrollToPage(index)
@@ -206,7 +210,7 @@ private fun CalendarPages(
         val rows = if (weekly) 1 else monthRows(month)
         CalendarGrid(
             motion, first, month, rows, visible, selectedDate, today, data, filter,
-            animateOutline, dayTransition, onSelectDate
+            animateOutline, dayTransition, stableOnSelectDate
         )
     }
 }
@@ -353,11 +357,13 @@ private fun CalendarDay(
         billHighlightColor != null -> "账单"
         else -> ""
     }
-    val secondary = when {
-        !showAmount && creditTagText.isNotEmpty() -> creditTagText
-        !showAmount -> lunar
-        filter == 4 -> String.format(Locale.US, "%.1fh", amount)
-        else -> String.format(Locale.US, "%.2f", amount).let { if (it.length <= 6) it else it.substringBefore('.') }
+    val secondary = remember(showAmount, creditTagText, filter, amount, lunar) {
+        when {
+            !showAmount && creditTagText.isNotEmpty() -> creditTagText
+            !showAmount -> lunar
+            filter == 4 -> String.format(Locale.US, "%.1fh", amount)
+            else -> String.format(Locale.US, "%.2f", amount).let { if (it.length <= 6) it else it.substringBefore('.') }
+        }
     }
     val primaryColor = when {
         isToday -> onAccent
