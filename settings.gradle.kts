@@ -25,11 +25,22 @@ dependencyResolutionManagement {
             // 2. 阿里云 Google 镜像
             maven { url = uri("https://maven.aliyun.com/repository/google") }
         }
-        // 3. JitPack (图表库需要)
-        maven { url = uri("https://jitpack.io") }
-
         google()
         mavenCentral()
+        // 3. Xposed API (compileOnly)
+        maven {
+            url = uri("https://api.xposed.info/")
+            content {
+                includeGroup("de.robv.android.xposed")
+            }
+        }
+        // 4. JitPack (图表库需要)
+        maven {
+            url = uri("https://jitpack.io")
+            content {
+                includeGroupByRegex("com\\.github\\..*")
+            }
+        }
     }
 }
 
