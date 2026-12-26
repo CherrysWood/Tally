@@ -26,6 +26,7 @@ public class CategoryAdapter extends RecyclerView.Adapter<CategoryAdapter.ViewHo
 
     private boolean isDetailed; // 【新增】保存是否开启了详细分类
     private boolean isCompactPillMode = false; // 悬浮窗 Miuix 紧凑胶囊模式（对齐应用内记一笔）
+    private boolean isEditorPillMode = false; // 对齐编辑账单页的 4 列全称圆角胶囊样式
 
     private int selectedColor;
     private int unselectedColor;
@@ -96,6 +97,13 @@ public class CategoryAdapter extends RecyclerView.Adapter<CategoryAdapter.ViewHo
         }
     }
 
+    public void setEditorPillMode(boolean enabled) {
+        if (this.isEditorPillMode != enabled) {
+            this.isEditorPillMode = enabled;
+            notifyDataSetChanged();
+        }
+    }
+
     public void updateData(List<String> newCategories) {
         this.categories = newCategories;
         if (!categories.contains(selectedCategory) && !categories.isEmpty()) {
@@ -130,7 +138,29 @@ public class CategoryAdapter extends RecyclerView.Adapter<CategoryAdapter.ViewHo
         background.setShape(GradientDrawable.RECTANGLE);
 
         float density = context.getResources().getDisplayMetrics().density;
-        if (isCompactPillMode) {
+        if (isEditorPillMode) {
+            // 对齐 MiuixRecordEditorActivity 编辑账单页的 4 列全称圆角胶囊样式
+            holder.tvIcon.setText(category != null ? category : "");
+            holder.tvIcon.setSingleLine(true);
+            holder.tvIcon.setEllipsize(android.text.TextUtils.TruncateAt.END);
+
+            ViewGroup.LayoutParams lp = holder.tvIcon.getLayoutParams();
+            lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            lp.height = (int) (36 * density + 0.5f);
+            if (lp instanceof ViewGroup.MarginLayoutParams) {
+                int m = (int) (4 * density + 0.5f);
+                ((ViewGroup.MarginLayoutParams) lp).setMargins(m, m, m, m);
+            }
+            holder.tvIcon.setLayoutParams(lp);
+            int padH = (int) (4 * density + 0.5f);
+            holder.tvIcon.setPadding(padH, 0, padH, 0);
+            holder.tvIcon.setTextSize(13f);
+            boolean sel = category != null && category.equals(selectedCategory);
+            holder.tvIcon.setTypeface(sel
+                    ? android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                    : android.graphics.Typeface.DEFAULT);
+            background.setCornerRadius(11f * density);
+        } else if (isCompactPillMode) {
             // 与应用内 MiuixRecordEditorActivity 一致的紧凑全称圆角胶囊（5列×4行20类仅~150dp）
             holder.tvIcon.setText(category != null ? category : "");
             holder.tvIcon.setSingleLine(true);
@@ -203,7 +233,7 @@ public class CategoryAdapter extends RecyclerView.Adapter<CategoryAdapter.ViewHo
         boolean isSelected = category.equals(selectedCategory);
 
         if (useMiuixGlass) {
-            float radiusDp = isCompactPillMode ? 10.5f : (isDetailed ? 24f : 16f);
+            float radiusDp = isEditorPillMode ? 11f : (isCompactPillMode ? 10.5f : (isDetailed ? 24f : 16f));
             int baseColor = isSelected ? glassPrimaryBase : glassSecondaryBase;
             int tintAlpha = isSelected ? 172 : (isMiuixDark ? 120 : 144);
             int borderCol = isSelected ? selectedGlassBorderColor : glassBorderColor;

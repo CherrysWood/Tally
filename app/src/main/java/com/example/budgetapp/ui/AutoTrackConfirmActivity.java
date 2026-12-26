@@ -1,12 +1,16 @@
 package com.example.budgetapp.ui;
 
 import android.app.AlertDialog;
+import android.app.DatePickerDialog;
+import android.app.TimePickerDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -15,11 +19,14 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.LayoutInflater;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.RadioGroup;
 import android.widget.Spinner;
 import android.widget.TextView;
@@ -28,6 +35,7 @@ import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.ColorUtils;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -37,20 +45,23 @@ import androidx.recyclerview.widget.RecyclerView;
 import com.example.budgetapp.R;
 import com.example.budgetapp.database.AppDatabase;
 import com.example.budgetapp.database.AssetAccount;
+import com.example.budgetapp.miuix.MiuixViewStyler;
 import com.example.budgetapp.util.AssetSpinnerAdapter;
 import com.example.budgetapp.util.AssistantConfig;
 import com.example.budgetapp.util.CategoryManager;
 import com.example.budgetapp.util.CurrencyUtils;
+import com.example.budgetapp.util.HapticUtils;
+import com.example.budgetapp.util.TagManager;
 import com.google.android.accessibility.selecttospeak.SelectToSpeakService;
-import com.google.android.flexbox.FlexDirection;
-import com.google.android.flexbox.FlexWrap;
-import com.google.android.flexbox.FlexboxLayoutManager;
-import com.google.android.flexbox.JustifyContent;
 import com.google.android.material.chip.Chip;
 import com.google.android.material.chip.ChipGroup;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Calendar;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * 透明弹窗 Activity：承载自动记账确认卡片。
@@ -59,7 +70,14 @@ import java.util.List;
  */
 public class AutoTrackConfirmActivity extends AppCompatActivity {
 
+    private static final int MAX_TAGS_PER_TX = 5;
+    private static final List<String> PRESET_TAG_CANDIDATES = Arrays.asList(
+            "淘宝闪购", "美团外卖", "饿了么", "淘宝", "京东", "拼多多", "抖音", "日常", "聚餐", "出行", "网购"
+    );
+
     private final List<AssetAccount> loadedAssets = new ArrayList<>();
+    private final List<AssetAccount> transferAssets = new ArrayList<>();
+    private final List<String> selectedTags = new ArrayList<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private EditText etAmount;
@@ -69,11 +87,24 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
     private EditText etTarget;
     private EditText etNote;
     private EditText etRemark;
+    private TextView tvTagToggle;
+    private HorizontalScrollView hsvTags;
+    private LinearLayout llTags;
+    private boolean showTagBar = false;
+    private TextView tvTimePicker;
+    private View cardCategory;
+    private View layoutLedgerAssetRow;
+    private View layoutTransfer;
+    private Spinner spTransferFrom;
+    private Spinner spTransferTo;
+    private TextView btnTransferSwap;
+    private EditText etTransferFee;
     private Spinner spAsset;
     private Button btnViewPhoto;
 
     private String selectedCategory = "";
     private String selectedSubCategory = null;
+    private long selectedTimeMillis = 0L;
     private boolean isExcludedFromBudget = false;
     private boolean isCurrencyEnabled = false;
     private AssistantConfig config;
@@ -152,6 +183,17 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
         etTarget = findViewById(R.id.et_window_target);
         etNote = null;
         etRemark = findViewById(R.id.et_window_remark);
+        tvTagToggle = findViewById(R.id.tv_window_tag_toggle);
+        hsvTags = findViewById(R.id.hsv_window_tags);
+        llTags = findViewById(R.id.ll_window_tags);
+        tvTimePicker = findViewById(R.id.tv_window_time_picker);
+        cardCategory = findViewById(R.id.card_window_category);
+        layoutLedgerAssetRow = findViewById(R.id.layout_ledger_asset_row);
+        layoutTransfer = findViewById(R.id.layout_window_transfer);
+        spTransferFrom = findViewById(R.id.sp_window_transfer_from);
+        spTransferTo = findViewById(R.id.sp_window_transfer_to);
+        btnTransferSwap = findViewById(R.id.btn_window_transfer_swap);
+        etTransferFee = findViewById(R.id.et_window_transfer_fee);
         spAsset = findViewById(R.id.sp_asset);
         Button btnSave = findViewById(R.id.btn_window_save);
         Button btnCancel = findViewById(R.id.btn_window_cancel);
@@ -182,10 +224,37 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
             ivExcludeBudget.setVisibility(View.GONE);
         }
 
+        selectedTimeMillis = state.transactionTime > 0L ? state.transactionTime : System.currentTimeMillis();
         etAmount.setText(state.amountText);
         if (etNote != null) etNote.setText(state.note);
         etRemark.setText(state.remark);
         etTarget.setText(state.targetObject);
+        if (etTransferFee != null) etTransferFee.setText(state.transferFeeText);
+
+        if (tvTimePicker != null) {
+            tvTimePicker.setText(com.example.budgetapp.miuix.MiuixQuickOverlayController.formatNoteTimestamp(selectedTimeMillis));
+            tvTimePicker.setOnClickListener(v -> showDateTimePicker());
+        }
+
+        selectedTags.clear();
+        selectedTags.addAll(state.selectedTags);
+        if (tvTagToggle != null) {
+            float d = getResources().getDisplayMetrics().density;
+            ViewGroup.LayoutParams tlp = tvTagToggle.getLayoutParams();
+            if (tlp != null) {
+                tlp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+                tvTagToggle.setLayoutParams(tlp);
+            }
+            tvTagToggle.setMinWidth((int) (28 * d + 0.5f));
+            int padH = (int) (8 * d + 0.5f);
+            tvTagToggle.setPadding(padH, 0, padH, 0);
+            tvTagToggle.setOnClickListener(v -> {
+                HapticUtils.tap(v, HapticUtils.Scope.TAB_FILTER);
+                showTagBar = !showTagBar;
+                renderTagBar();
+            });
+        }
+        renderTagBar();
 
         if (isCurrencyEnabled) {
             btnCurrency.setVisibility(View.VISIBLE);
@@ -211,15 +280,7 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
         List<String> expenseCategories = CategoryManager.getExpenseCategories(this);
         List<String> incomeCategories = CategoryManager.getIncomeCategories(this);
 
-        if (CategoryManager.isDetailedCategoryEnabled(this)) {
-            FlexboxLayoutManager flm = new FlexboxLayoutManager(this);
-            flm.setFlexWrap(FlexWrap.WRAP);
-            flm.setFlexDirection(FlexDirection.ROW);
-            flm.setJustifyContent(JustifyContent.FLEX_START);
-            rvCategory.setLayoutManager(flm);
-        } else {
-            rvCategory.setLayoutManager(new GridLayoutManager(this, 5));
-        }
+        rvCategory.setLayoutManager(new GridLayoutManager(this, 4));
 
         selectedCategory = state.category;
         selectedSubCategory = state.subCategory;
@@ -249,6 +310,7 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
             selectedSubCategory = null;
             etCategory.setVisibility("自定义".equals(cat) ? View.VISIBLE : View.GONE);
         });
+        categoryAdapter.setEditorPillMode(true);
 
         categoryAdapter.setOnCategoryLongClickListener(cat -> {
             if (CategoryManager.isSubCategoryEnabled(this) && !"自定义".equals(cat)) {
@@ -264,8 +326,16 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
             return false;
         });
         rvCategory.setAdapter(categoryAdapter);
+        rvCategory.setNestedScrollingEnabled(false);
 
-        if (state.type == 1) {
+        if (state.type == 2) {
+            rgType.check(R.id.rb_window_transfer);
+            if (cardCategory != null) cardCategory.setVisibility(View.GONE);
+            if (layoutLedgerAssetRow != null) layoutLedgerAssetRow.setVisibility(View.GONE);
+            if (layoutTransfer != null) layoutTransfer.setVisibility(View.VISIBLE);
+            selectedCategory = "资产互转";
+            selectedSubCategory = null;
+        } else if (state.type == 1) {
             rgType.check(R.id.rb_window_income);
         } else if (state.type == 3) {
             rgType.check(R.id.rb_window_liability);
@@ -284,6 +354,15 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
         }
 
         rgType.setOnCheckedChangeListener((group, checkedId) -> {
+            boolean isTransfer = (checkedId == R.id.rb_window_transfer);
+            if (cardCategory != null) cardCategory.setVisibility(isTransfer ? View.GONE : View.VISIBLE);
+            if (layoutLedgerAssetRow != null) layoutLedgerAssetRow.setVisibility(isTransfer ? View.GONE : View.VISIBLE);
+            if (layoutTransfer != null) layoutTransfer.setVisibility(isTransfer ? View.VISIBLE : View.GONE);
+            if (isTransfer) {
+                selectedCategory = "资产互转";
+                selectedSubCategory = null;
+                return;
+            }
             if (checkedId == R.id.rb_window_income) {
                 rvCategory.setVisibility(View.VISIBLE);
                 etTarget.setVisibility(View.GONE);
@@ -317,28 +396,62 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
             }
         });
 
-        if (config.isAssetsEnabled()) {
+        final AssetSpinnerAdapter transferFromAdapter = spTransferFrom != null ? new AssetSpinnerAdapter(this) : null;
+        final AssetSpinnerAdapter transferToAdapter = spTransferTo != null ? new AssetSpinnerAdapter(this) : null;
+        if (spTransferFrom != null && transferFromAdapter != null) {
+            spTransferFrom.setAdapter(transferFromAdapter);
+            AssetSpinnerAdapter.limitDropDownHeight(spTransferFrom);
+        }
+        if (spTransferTo != null && transferToAdapter != null) {
+            spTransferTo.setAdapter(transferToAdapter);
+            AssetSpinnerAdapter.limitDropDownHeight(spTransferTo);
+        }
+        if (btnTransferSwap != null && spTransferFrom != null && spTransferTo != null) {
+            btnTransferSwap.setOnClickListener(v -> {
+                com.example.budgetapp.util.HapticUtils.tap(v);
+                int f = spTransferFrom.getSelectedItemPosition();
+                int t = spTransferTo.getSelectedItemPosition();
+                if (f >= 0 && t >= 0) {
+                    spTransferFrom.setSelection(t);
+                    spTransferTo.setSelection(f);
+                }
+            });
+        }
+
+        final AssetSpinnerAdapter adapter = config.isAssetsEnabled() ? new AssetSpinnerAdapter(this) : null;
+        if (adapter != null) {
             spAsset.setVisibility(View.VISIBLE);
-            AssetSpinnerAdapter adapter = new AssetSpinnerAdapter(this);
             spAsset.setAdapter(adapter);
             AssetSpinnerAdapter.limitDropDownHeight(spAsset);
+        } else {
+            spAsset.setVisibility(View.GONE);
+        }
 
-            AppDatabase.databaseWriteExecutor.execute(() -> {
-                List<AssetAccount> assets = AppDatabase.getDatabase(this).assetAccountDao().getAssetsByTypeSync(0);
-                List<AssetAccount> liabilities = AppDatabase.getDatabase(this).assetAccountDao().getAssetsByTypeSync(1);
+        AppDatabase.databaseWriteExecutor.execute(() -> {
+            List<AssetAccount> assets = AppDatabase.getDatabase(this).assetAccountDao().getAssetsByTypeSync(0);
+            List<AssetAccount> liabilities = AppDatabase.getDatabase(this).assetAccountDao().getAssetsByTypeSync(1);
 
-                loadedAssets.clear();
-                AssetAccount noAsset = new AssetAccount("不关联资产", 0, 0);
-                noAsset.id = 0;
-                loadedAssets.add(noAsset);
-                if (assets != null) loadedAssets.addAll(assets);
-                if (liabilities != null) loadedAssets.addAll(liabilities);
+            loadedAssets.clear();
+            AssetAccount noAsset = new AssetAccount("不关联资产", 0, 0);
+            noAsset.id = 0;
+            loadedAssets.add(noAsset);
+            transferAssets.clear();
+            if (assets != null) {
+                loadedAssets.addAll(assets);
+                transferAssets.addAll(assets);
+            }
+            if (liabilities != null) {
+                loadedAssets.addAll(liabilities);
+                transferAssets.addAll(liabilities);
+            }
 
-                int targetAssetId = (state.selectedAssetId >= 0)
-                        ? state.selectedAssetId
-                        : ((state.matchedAssetId > 0) ? state.matchedAssetId : config.getDefaultAssetId());
+            int targetAssetId = (state.selectedAssetId >= 0)
+                    ? state.selectedAssetId
+                    : ((state.matchedAssetId > 0) ? state.matchedAssetId : config.getDefaultAssetId());
+            int initTransferToId = state.transferTargetAssetId;
 
-                mainHandler.post(() -> {
+            mainHandler.post(() -> {
+                if (adapter != null) {
                     adapter.clear();
                     adapter.addAll(loadedAssets);
                     adapter.notifyDataSetChanged();
@@ -348,29 +461,87 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
                             break;
                         }
                     }
-                });
+                }
+                if (transferFromAdapter != null && transferToAdapter != null) {
+                    transferFromAdapter.clear();
+                    transferFromAdapter.addAll(transferAssets);
+                    transferFromAdapter.notifyDataSetChanged();
+                    transferToAdapter.clear();
+                    transferToAdapter.addAll(transferAssets);
+                    transferToAdapter.notifyDataSetChanged();
+                    if (!transferAssets.isEmpty()) {
+                        int fIdx = 0;
+                        for (int i = 0; i < transferAssets.size(); i++) {
+                            if (transferAssets.get(i).id == targetAssetId) {
+                                fIdx = i;
+                                break;
+                            }
+                        }
+                        int tIdx = transferAssets.size() > 1 ? (fIdx == 0 ? 1 : 0) : 0;
+                        if (initTransferToId > 0) {
+                            for (int i = 0; i < transferAssets.size(); i++) {
+                                if (transferAssets.get(i).id == initTransferToId) {
+                                    tIdx = i;
+                                    break;
+                                }
+                            }
+                        }
+                        spTransferFrom.setSelection(fIdx);
+                        spTransferTo.setSelection(tIdx);
+                    }
+                }
             });
-        } else {
-            spAsset.setVisibility(View.GONE);
-        }
+        });
 
         btnSave.setOnClickListener(v -> {
             try {
                 double finalAmountValue = Double.parseDouble(etAmount.getText().toString());
-                String finalNoteText = etNote != null ? etNote.getText().toString() : (state.note != null ? state.note : "");
+                String finalNoteText = com.example.budgetapp.miuix.MiuixQuickOverlayController.formatNoteTimestamp(selectedTimeMillis);
                 String finalRemarkText = etRemark.getText().toString().trim();
 
                 int checkedId = rgType.getCheckedRadioButtonId();
                 int finalTypeInt = 0;
                 if (checkedId == R.id.rb_window_income) finalTypeInt = 1;
+                else if (checkedId == R.id.rb_window_transfer) finalTypeInt = 2;
                 else if (checkedId == R.id.rb_window_liability) finalTypeInt = 3;
                 else if (checkedId == R.id.rb_window_loan) finalTypeInt = 4;
 
                 String finalCatName = selectedCategory;
                 String targetObject = null;
                 int liabilityLoanType = -1;
+                int assetIdInt = 0;
 
-                if (checkedId == R.id.rb_window_liability) {
+                if (finalTypeInt == 2) {
+                    finalCatName = "资产互转";
+                    if (transferAssets.size() < 2) {
+                        Toast.makeText(this, "请先在资产页添加至少两个账户", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    int fPos = spTransferFrom != null ? spTransferFrom.getSelectedItemPosition() : -1;
+                    int tPos = spTransferTo != null ? spTransferTo.getSelectedItemPosition() : -1;
+                    if (fPos < 0 || fPos >= transferAssets.size() || tPos < 0 || tPos >= transferAssets.size()) {
+                        Toast.makeText(this, "请选择转出和转入账户", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    AssetAccount fromAcc = transferAssets.get(fPos);
+                    AssetAccount toAcc = transferAssets.get(tPos);
+                    if (fromAcc.id == toAcc.id) {
+                        Toast.makeText(this, "转出和转入账户不能相同", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    assetIdInt = fromAcc.id;
+                    double fee = 0.0;
+                    if (etTransferFee != null) {
+                        String feeStr = etTransferFee.getText().toString().trim();
+                        if (!feeStr.isEmpty()) {
+                            fee = Math.max(0.0, Double.parseDouble(feeStr));
+                        }
+                    }
+                    SelectToSpeakService.setPendingTransfer(toAcc.id, fee);
+                    if (finalRemarkText.isEmpty()) {
+                        finalRemarkText = fromAcc.name + " → " + toAcc.name;
+                    }
+                } else if (checkedId == R.id.rb_window_liability) {
                     targetObject = etTarget.getText().toString().trim();
                     if (targetObject.isEmpty()) {
                         Toast.makeText(this, "请输入负债对象", Toast.LENGTH_SHORT).show();
@@ -389,13 +560,14 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
                     finalCatName = !customInput.isEmpty() ? customInput : (finalTypeInt == 1 ? "退款" : "其他");
                 }
 
-                int assetIdInt = 0;
-                if (config.isAssetsEnabled() && spAsset.getSelectedItemPosition() >= 0
+                if (finalTypeInt != 2 && config.isAssetsEnabled() && spAsset.getSelectedItemPosition() >= 0
                         && spAsset.getSelectedItemPosition() < loadedAssets.size()) {
                     assetIdInt = loadedAssets.get(spAsset.getSelectedItemPosition()).id;
                 }
 
                 String finalSymbol = isCurrencyEnabled ? btnCurrency.getText().toString() : "¥";
+                List<String> mergedTags = TagManager.mergeTagsWithRemark(selectedTags, finalRemarkText);
+                SelectToSpeakService.setPendingTags(TagManager.encodeTags(mergedTags));
 
                 SelectToSpeakService.saveTransactionToDatabase(
                         getApplicationContext(),
@@ -408,7 +580,7 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
                         assetIdInt,
                         finalSymbol,
                         state.photoPath,
-                        state.transactionTime,
+                        selectedTimeMillis,
                         targetObject,
                         liabilityLoanType,
                         isExcludedFromBudget
@@ -429,6 +601,168 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
         });
     }
 
+    private int dp(int value) {
+        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    private void renderTagBar() {
+        MiuixViewStyler.Palette palette = MiuixViewStyler.resolvePalette(this);
+        int primaryColor = palette.getPrimary();
+        int textPrimary = palette.getOnSurface();
+        int textSecondary = palette.getOnSurfaceVariantSummary();
+        boolean isDark = palette.isDark();
+
+        boolean toggleActive = showTagBar || !selectedTags.isEmpty();
+        if (tvTagToggle != null) {
+            tvTagToggle.setText(selectedTags.isEmpty() ? "#" : ("# " + selectedTags.size()));
+            tvTagToggle.setTextColor(toggleActive ? primaryColor : textSecondary);
+            GradientDrawable toggleBg = new GradientDrawable();
+            toggleBg.setShape(GradientDrawable.RECTANGLE);
+            toggleBg.setCornerRadius(dp(9));
+            toggleBg.setColor(toggleActive
+                    ? ColorUtils.setAlphaComponent(primaryColor, 36)
+                    : ColorUtils.setAlphaComponent(textPrimary, isDark ? 22 : 14));
+            tvTagToggle.setBackground(toggleBg);
+        }
+
+        if (hsvTags == null || llTags == null) return;
+        boolean visible = showTagBar || !selectedTags.isEmpty();
+        hsvTags.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (!visible) return;
+
+        llTags.removeAllViews();
+        for (String tag : new ArrayList<>(selectedTags)) {
+            TextView chip = new TextView(this);
+            chip.setText("#" + tag + " ×");
+            chip.setTextSize(11.5f);
+            chip.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            chip.setTextColor(primaryColor);
+            chip.setPadding(dp(9), dp(4), dp(9), dp(4));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.RECTANGLE);
+            bg.setCornerRadius(dp(8));
+            bg.setColor(ColorUtils.setAlphaComponent(primaryColor, 36));
+            chip.setBackground(bg);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMarginEnd(dp(6));
+            chip.setOnClickListener(v -> {
+                HapticUtils.tap(v, HapticUtils.Scope.TAB_FILTER);
+                selectedTags.remove(tag);
+                renderTagBar();
+            });
+            llTags.addView(chip, lp);
+        }
+
+        if (showTagBar) {
+            Set<String> candidates = new LinkedHashSet<>();
+            List<String> recent = TagManager.getRecentTags(this);
+            if (recent != null) candidates.addAll(recent);
+            candidates.addAll(PRESET_TAG_CANDIDATES);
+
+            int added = 0;
+            for (String tag : candidates) {
+                if (selectedTags.contains(tag)) continue;
+                if (added >= 12) break;
+                TextView chip = new TextView(this);
+                chip.setText("#" + tag);
+                chip.setTextSize(11.5f);
+                chip.setTextColor(textSecondary);
+                chip.setPadding(dp(9), dp(4), dp(9), dp(4));
+                GradientDrawable bg = new GradientDrawable();
+                bg.setShape(GradientDrawable.RECTANGLE);
+                bg.setCornerRadius(dp(8));
+                bg.setColor(ColorUtils.setAlphaComponent(textPrimary, isDark ? 22 : 14));
+                chip.setBackground(bg);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.setMarginEnd(dp(6));
+                chip.setOnClickListener(v -> {
+                    if (selectedTags.size() >= MAX_TAGS_PER_TX) {
+                        Toast.makeText(this, "单笔最多添加 5 个标签", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    HapticUtils.tap(v, HapticUtils.Scope.TAB_FILTER);
+                    selectedTags.add(tag);
+                    renderTagBar();
+                });
+                llTags.addView(chip, lp);
+                added++;
+            }
+
+            TextView addChip = new TextView(this);
+            addChip.setText("+ 新建标签");
+            addChip.setTextSize(11.5f);
+            addChip.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            addChip.setTextColor(primaryColor);
+            addChip.setPadding(dp(9), dp(4), dp(9), dp(4));
+            GradientDrawable addBg = new GradientDrawable();
+            addBg.setShape(GradientDrawable.RECTANGLE);
+            addBg.setCornerRadius(dp(8));
+            addBg.setColor(ColorUtils.setAlphaComponent(primaryColor, 24));
+            addChip.setBackground(addBg);
+            LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            addChip.setOnClickListener(v -> showNewTagDialog());
+            llTags.addView(addChip, addLp);
+        }
+    }
+
+    private void showNewTagDialog() {
+        EditText input = new EditText(this);
+        input.setHint("如：淘宝闪购、差旅");
+        input.setSingleLine(true);
+        int pad = dp(20);
+        FrameLayout container = new FrameLayout(this);
+        container.setPadding(pad, dp(8), pad, 0);
+        container.addView(input, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        new AlertDialog.Builder(this)
+                .setTitle("新建标签")
+                .setView(container)
+                .setPositiveButton("添加", (d, w) -> {
+                    String norm = TagManager.normalizeTag(input.getText().toString());
+                    if (norm.isEmpty()) return;
+                    if (!selectedTags.contains(norm)) {
+                        if (selectedTags.size() >= MAX_TAGS_PER_TX) {
+                            Toast.makeText(this, "单笔最多添加 5 个标签", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        selectedTags.add(norm);
+                        renderTagBar();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showDateTimePicker() {
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(selectedTimeMillis > 0L ? selectedTimeMillis : System.currentTimeMillis());
+        int year = cal.get(Calendar.YEAR);
+        int month = cal.get(Calendar.MONTH);
+        int day = cal.get(Calendar.DAY_OF_MONTH);
+        int hour = cal.get(Calendar.HOUR_OF_DAY);
+        int minute = cal.get(Calendar.MINUTE);
+
+        new DatePickerDialog(this, (view, y, m, d) -> {
+            new TimePickerDialog(this, (timeView, h, min) -> {
+                Calendar picked = Calendar.getInstance();
+                picked.set(Calendar.YEAR, y);
+                picked.set(Calendar.MONTH, m);
+                picked.set(Calendar.DAY_OF_MONTH, d);
+                picked.set(Calendar.HOUR_OF_DAY, h);
+                picked.set(Calendar.MINUTE, min);
+                picked.set(Calendar.SECOND, 0);
+                picked.set(Calendar.MILLISECOND, 0);
+                selectedTimeMillis = picked.getTimeInMillis();
+                if (tvTimePicker != null) {
+                    tvTimePicker.setText(com.example.budgetapp.miuix.MiuixQuickOverlayController.formatNoteTimestamp(selectedTimeMillis));
+                }
+            }, hour, minute, true).show();
+        }, year, month, day).show();
+    }
+
     private void minimizeToBottomHandle() {
         AutoTrackConfirmState state = AutoTrackConfirmState.getInstance();
         if (etAmount != null) state.amountText = etAmount.getText().toString();
@@ -436,23 +770,36 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
         if (etRemark != null) state.remark = etRemark.getText().toString();
         if (etCategory != null) state.customCategory = etCategory.getText().toString();
         if (etTarget != null) state.targetObject = etTarget.getText().toString();
+        if (etTransferFee != null) state.transferFeeText = etTransferFee.getText().toString();
+        state.transactionTime = selectedTimeMillis;
         if (btnCurrency != null && isCurrencyEnabled) {
             state.currencySymbol = btnCurrency.getText().toString();
         }
-        if (rgType != null) {
-            int checkedId = rgType.getCheckedRadioButtonId();
-            if (checkedId == R.id.rb_window_income) state.type = 1;
-            else if (checkedId == R.id.rb_window_liability) state.type = 3;
-            else if (checkedId == R.id.rb_window_loan) state.type = 4;
-            else state.type = 0;
-        }
-        if (spAsset != null && config != null && config.isAssetsEnabled()
+        int checkedId = rgType != null ? rgType.getCheckedRadioButtonId() : -1;
+        if (checkedId == R.id.rb_window_income) state.type = 1;
+        else if (checkedId == R.id.rb_window_transfer) state.type = 2;
+        else if (checkedId == R.id.rb_window_liability) state.type = 3;
+        else if (checkedId == R.id.rb_window_loan) state.type = 4;
+        else state.type = 0;
+
+        if (state.type == 2) {
+            if (spTransferFrom != null && spTransferFrom.getSelectedItemPosition() >= 0
+                    && spTransferFrom.getSelectedItemPosition() < transferAssets.size()) {
+                state.selectedAssetId = transferAssets.get(spTransferFrom.getSelectedItemPosition()).id;
+            }
+            if (spTransferTo != null && spTransferTo.getSelectedItemPosition() >= 0
+                    && spTransferTo.getSelectedItemPosition() < transferAssets.size()) {
+                state.transferTargetAssetId = transferAssets.get(spTransferTo.getSelectedItemPosition()).id;
+            }
+        } else if (spAsset != null && config != null && config.isAssetsEnabled()
                 && spAsset.getSelectedItemPosition() >= 0
                 && spAsset.getSelectedItemPosition() < loadedAssets.size()) {
             state.selectedAssetId = loadedAssets.get(spAsset.getSelectedItemPosition()).id;
         }
         state.category = selectedCategory;
         state.subCategory = selectedSubCategory;
+        state.selectedTags.clear();
+        state.selectedTags.addAll(selectedTags);
         state.excludeFromBudget = isExcludedFromBudget;
 
         SelectToSpeakService.showMinimizedHandle(getApplicationContext());

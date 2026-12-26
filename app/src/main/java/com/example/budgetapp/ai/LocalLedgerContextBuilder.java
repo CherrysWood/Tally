@@ -581,6 +581,19 @@ public final class LocalLedgerContextBuilder {
             String catStr = TextUtils.isEmpty(t.subCategory) ? t.category : (t.category + "/" + t.subCategory);
             String assetStr = t.assetId > 0 ? assetNameMap.getOrDefault(t.assetId, "") : "";
             String rawNoteStr = !TextUtils.isEmpty(t.remark) ? t.remark : (t.note != null ? t.note : "");
+            if (!TextUtils.isEmpty(t.tags)) {
+                List<String> txTags = com.example.budgetapp.util.TagManager.parseTags(t.tags);
+                StringBuilder tagSuffix = new StringBuilder();
+                for (String tag : txTags) {
+                    String token = "#" + tag;
+                    if (!rawNoteStr.contains(token)) {
+                        tagSuffix.append(' ').append(token);
+                    }
+                }
+                if (tagSuffix.length() > 0) {
+                    rawNoteStr = (rawNoteStr + tagSuffix).trim();
+                }
+            }
             String noteStr = AiPrivacySanitizer.sanitizeForCloudAi(rawNoteStr);
             sb.append(String.format(Locale.US, "%s | %s | %s | ¥%.2f | %s | %s\n",
                     sdf.format(new Date(t.date)), typeStr, catStr, t.amount, assetStr, noteStr));

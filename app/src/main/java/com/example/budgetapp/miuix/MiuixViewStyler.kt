@@ -288,14 +288,17 @@ object MiuixViewStyler {
         applySystemBars(activity)
         val palette = resolvePalette(activity)
         val radiusPx = dpToPx(activity, MIUIX_CARD_RADIUS_DP)
-        val activeWallpaper = if (palette.isCustomBgActive) {
-            MiuixWallpaperGlass.loadActiveWallpaperDrawable(activity)
-        } else null
-        if (activeWallpaper != null) {
-            root.tag = "miuix_wallpaper_host"
-            root.background = activeWallpaper
-        } else {
-            root.setBackgroundColor(palette.background)
+        val isAutoTrackOverlay = activity is com.example.budgetapp.ui.AutoTrackConfirmActivity
+        if (!isAutoTrackOverlay) {
+            val activeWallpaper = if (palette.isCustomBgActive) {
+                MiuixWallpaperGlass.loadActiveWallpaperDrawable(activity)
+            } else null
+            if (activeWallpaper != null) {
+                root.tag = "miuix_wallpaper_host"
+                root.background = activeWallpaper
+            } else {
+                root.setBackgroundColor(palette.background)
+            }
         }
         styleViewTree(root, palette, radiusPx)
         applyTopBarBlurIfEligible(activity, root, palette)

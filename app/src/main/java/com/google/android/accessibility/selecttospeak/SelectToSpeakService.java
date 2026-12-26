@@ -228,8 +228,90 @@ public class SelectToSpeakService extends AccessibilityService {
     ));
 
     private volatile String currentActivityName = "";
+    private volatile String currentSourcePackage = "";
+    private volatile String currentScreenText = "";
+    private volatile String lastShoppingPlatformTag = "";
+    private volatile long lastShoppingPlatformTimeMs = 0L;
+    private static volatile String pendingTags = "";
     private static volatile int pendingTransferTargetAssetId = 0;
     private static volatile double pendingTransferFee = 0.0;
+
+    public static void setPendingTags(String tags) {
+        pendingTags = tags != null ? tags : "";
+    }
+
+    private static final String[] FINE_PLATFORM_KEYWORDS = {
+            "淘宝闪购", "美团外卖", "饿了么", "盒马", "天猫"
+    };
+    private static final String[] PLATFORM_KEYWORDS = {
+            "淘宝闪购", "美团外卖", "饿了么", "盒马", "天猫", "拼多多", "京东", "抖音", "美团", "淘宝"
+    };
+
+    private String getShoppingPlatformByPackage(String packageName) {
+        if (packageName == null) return "";
+        String pkg = packageName.toLowerCase(Locale.ROOT);
+        if (pkg.contains("taobao")) return "淘宝";
+        if (pkg.contains("meituan")) return "美团";
+        if (pkg.equals("com.jingdong.app.mall") || pkg.contains("jingdong")) return "京东";
+        if (pkg.contains("pinduoduo")) return "拼多多";
+        if (pkg.equals("com.ss.android.ugc.aweme") || pkg.equals("com.ss.android.ugc.lifeservices")) return "抖音";
+        if (pkg.contains("me.ele")) return "饿了么";
+        return "";
+    }
+
+    private boolean isPaymentAppPackage(String packageName) {
+        if (packageName == null) return false;
+        String pkg = packageName.toLowerCase(Locale.ROOT);
+        return pkg.contains("alipay") || pkg.contains("tencent.mm") || pkg.contains("unionpay");
+    }
+
+    private void recordShoppingContext(String packageName, String text) {
+        long now = System.currentTimeMillis();
+        if (text != null && !text.isEmpty()) {
+            for (String kw : FINE_PLATFORM_KEYWORDS) {
+                if (text.contains(kw)) {
+                    lastShoppingPlatformTag = kw;
+                    lastShoppingPlatformTimeMs = now;
+                    return;
+                }
+            }
+        }
+        String pkgPlatform = getShoppingPlatformByPackage(packageName);
+        if (!pkgPlatform.isEmpty()) {
+            boolean keepFiner = !lastShoppingPlatformTag.isEmpty()
+                    && (now - lastShoppingPlatformTimeMs) <= 60_000L
+                    && lastShoppingPlatformTag.contains(pkgPlatform)
+                    && lastShoppingPlatformTag.length() > pkgPlatform.length();
+            if (!keepFiner) {
+                lastShoppingPlatformTag = pkgPlatform;
+            }
+            lastShoppingPlatformTimeMs = now;
+        }
+    }
+
+    private String detectPlatformTag(String packageName, String note, String screenText) {
+        if (note != null && !note.isEmpty()) {
+            for (String kw : PLATFORM_KEYWORDS) {
+                if (note.contains(kw)) return kw;
+            }
+        }
+        if (screenText != null && !screenText.isEmpty()) {
+            for (String kw : PLATFORM_KEYWORDS) {
+                if (screenText.contains(kw)) return kw;
+            }
+        }
+        String pkgPlatform = getShoppingPlatformByPackage(packageName);
+        if (!pkgPlatform.isEmpty()) return pkgPlatform;
+        if (isPaymentAppPackage(packageName)) {
+            long age = System.currentTimeMillis() - lastShoppingPlatformTimeMs;
+            if (!lastShoppingPlatformTag.isEmpty() && age >= 0 && age <= 90_000L) {
+                return lastShoppingPlatformTag;
+            }
+            String app = getAppNameReadable(packageName);
+            if (!"自动记账".equals(app)) return app;
+        }
+        return "";
+    }
     private volatile long pendingScanFirstEventMs = 0L;
     private final java.util.Map<String, Long> customRuleCooldowns = new java.util.HashMap<>();
 
@@ -247,6 +329,7 @@ public class SelectToSpeakService extends AccessibilityService {
                 if (rootNode == null) return;
 
                 String packageName = rootNode.getPackageName() != null ? rootNode.getPackageName().toString() : "";
+                currentSourcePackage = packageName;
 
                 // ======= 全局无差别节点树日志捕获 & 结构化节点快照 =======
                 boolean isLogCaptureOn = logCaptureEnabled
@@ -280,6 +363,18 @@ public class SelectToSpeakService extends AccessibilityService {
 
                 // 若用户仅开启了“无障碍文本抓取”排查节点而未开启记账助手总开关，抓完节点后直接返回
                 if (!assistantEnabled) return;
+
+                if (snapshot != null && !snapshot.getNodes().isEmpty()) {
+                    StringBuilder textSb = new StringBuilder();
+                    for (com.example.budgetapp.a11y.CapturedNode n : snapshot.getNodes()) {
+                        String dt = n.getDisplayText();
+                        if (!dt.isEmpty()) textSb.append(dt).append('\n');
+                    }
+                    currentScreenText = textSb.toString();
+                } else {
+                    currentScreenText = getAllTextFromNode(rootNode);
+                }
+                recordShoppingContext(packageName, currentScreenText);
 
                 // ======= 1. 用户自定义无障碍规则优先匹配 =======
                 if (hasRuleForPkg && snapshot != null) {
@@ -593,6 +688,19 @@ public class SelectToSpeakService extends AccessibilityService {
             return;
         }
 
+        // 记录跨应用跳转前的电商/外卖平台上下文（如淘宝闪购 -> 支付宝/微信付款页）
+        String eventText = "";
+        try {
+            if (event.getText() != null && !event.getText().isEmpty()) {
+                StringBuilder esb = new StringBuilder();
+                for (CharSequence cs : event.getText()) {
+                    if (cs != null) esb.append(cs).append(' ');
+                }
+                eventText = esb.toString();
+            }
+        } catch (Throwable ignored) {}
+        recordShoppingContext(packageName, eventText);
+
         // 🌟 2. 动态拦截核心逻辑：先读取日志开关状态
         boolean isLogEnabled = false;
         try {
@@ -898,6 +1006,8 @@ public class SelectToSpeakService extends AccessibilityService {
         boolean isCurrencyEnabled = prefs.getBoolean("enable_currency", false);
         boolean isPhotoBackupEnabled = prefs.getBoolean("enable_photo_backup", false);
 
+        String detectedPlatformTag = detectPlatformTag(currentSourcePackage, note, currentScreenText);
+
         // 【修改点 A】：如果是后台直接记账（无悬浮窗权限），传入 transactionTime
         if (!Settings.canDrawOverlays(this)) {
             int finalAssetId = (matchedAssetId > 0) ? matchedAssetId : 0;
@@ -905,6 +1015,7 @@ public class SelectToSpeakService extends AccessibilityService {
             pendingLearnSource = com.example.budgetapp.database.CategoryVector.SOURCE_BACKGROUND;
             pendingSuggestedCat = null;
             pendingSuggestedSub = null;
+            setPendingTags(detectedPlatformTag);
             saveToDatabase(amount, type, category, subCategory, note + " (后台)", "", finalAssetId, initialSymbol, "", transactionTime);
             return;
         }
@@ -912,7 +1023,8 @@ public class SelectToSpeakService extends AccessibilityService {
         try {
             dismissMinimizedHandle();
             com.example.budgetapp.ui.AutoTrackConfirmState.getInstance()
-                    .reset(amount, type, category, note, matchedAssetId, initialSymbol, transactionTime);
+                    .reset(amount, type, category, subCategory, note, matchedAssetId,
+                            pendingTransferTargetAssetId, initialSymbol, transactionTime, detectedPlatformTag);
             isWindowShowing = true;
 
             Intent intent = new Intent(this, com.example.budgetapp.ui.AutoTrackConfirmActivity.class);
@@ -951,6 +1063,11 @@ public class SelectToSpeakService extends AccessibilityService {
 
     public static void dismissMinimizedHandle() {
         com.example.budgetapp.ui.MinimizedAutoTrackHandle.dismiss();
+    }
+
+    public static void setPendingTransfer(int targetAssetId, double transferFee) {
+        pendingTransferTargetAssetId = Math.max(0, targetAssetId);
+        pendingTransferFee = Math.max(0.0, transferFee);
     }
 
     public static void dismissAutoTrackSession() {
@@ -1688,13 +1805,30 @@ public class SelectToSpeakService extends AccessibilityService {
             boolean isCompletePage = fullText.contains("完成") || fullText.contains("成功") || fullText.contains("已提交") || fullText.contains("已存入") || fullText.contains("还款成功");
             if (!isCompletePage) return false;
 
-            java.util.regex.Matcher m = java.util.regex.Pattern.compile("[¥￥]?\\s*([0-9]+(?:\\.[0-9]{1,2})?)").matcher(fullText);
             double bestAmt = 0.0;
-            while (m.find()) {
+            // 优先仅匹配带货币符号的金额（¥/￥），避免将年份（如 2026）、日期、单号或时间误识别为金额
+            java.util.regex.Matcher currencyMatcher = java.util.regex.Pattern
+                    .compile("[¥￥]\\s*([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)")
+                    .matcher(fullText);
+            while (currencyMatcher.find()) {
                 try {
-                    double v = Double.parseDouble(m.group(1));
+                    String numStr = currencyMatcher.group(1).replace(",", "");
+                    double v = Double.parseDouble(numStr);
                     if (v > bestAmt && v < 10_000_000.0) bestAmt = v;
                 } catch (Exception ignored) {}
+            }
+            // 若无 ¥/￥ 符号，仅兜底匹配明确带“元”单位的金额
+            if (bestAmt <= 0.0) {
+                java.util.regex.Matcher yuanMatcher = java.util.regex.Pattern
+                        .compile("(?<![0-9\\-/:年])([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)\\s*元")
+                        .matcher(fullText);
+                while (yuanMatcher.find()) {
+                    try {
+                        String numStr = yuanMatcher.group(1).replace(",", "");
+                        double v = Double.parseDouble(numStr);
+                        if (v > bestAmt && v < 10_000_000.0) bestAmt = v;
+                    } catch (Exception ignored) {}
+                }
             }
             if (bestAmt <= 0.0) return false;
 
@@ -1743,6 +1877,8 @@ public class SelectToSpeakService extends AccessibilityService {
 
     public static void saveTransactionToDatabase(Context context, double amount, int type, String category, String subCategory, String note, String remark, int assetId, String currencySymbol, String photoPath, long transactionTime, String targetObject, int liabilityLoanType, boolean excludeFromBudget, long ledgerId) {
         Context appContext = context.getApplicationContext();
+        final String rawPendingTags = pendingTags;
+        pendingTags = "";
         AppDatabase.databaseWriteExecutor.execute(() -> {
             AppDatabase db = AppDatabase.getDatabase(appContext);
             if (ledgerId > 0L) {
@@ -1792,6 +1928,10 @@ public class SelectToSpeakService extends AccessibilityService {
             t.photoPath = photoPath;
             t.targetObject = targetObject;
             t.excludeFromBudget = excludeFromBudget;
+            List<String> mergedTags = com.example.budgetapp.util.TagManager.mergeTagsWithRemark(
+                    com.example.budgetapp.util.TagManager.parseTags(rawPendingTags), remark);
+            t.tags = com.example.budgetapp.util.TagManager.encodeTags(mergedTags);
+            com.example.budgetapp.util.TagManager.recordUsedTags(appContext, mergedTags);
             t.ledgerId = ledgerId > 0L
                     ? ledgerId
                     : com.example.budgetapp.util.LedgerManager.getDefaultLedgerIdSync(appContext);
@@ -1815,8 +1955,9 @@ public class SelectToSpeakService extends AccessibilityService {
 
             // 【向量分类】保存即学习（FR-5.5）：异步入队，失败静默，不影响记账
             try {
+                String learnText = (remark != null && !remark.trim().isEmpty()) ? remark.trim() : note;
                 com.example.budgetapp.vector.VectorLearningQueue.get(appContext)
-                        .enqueueSaved(note, type, category, subCategory, pendingLearnSource, t.id,
+                        .enqueueSaved(learnText, type, category, subCategory, pendingLearnSource, t.id,
                                 pendingSuggestedCat, pendingSuggestedSub);
             } catch (Throwable e) {
                 Log.w("AutoTrackService", "enqueue vector sample failed", e);
