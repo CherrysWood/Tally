@@ -150,7 +150,7 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
         RecyclerView rvCategory = findViewById(R.id.rv_window_category);
         etCategory = findViewById(R.id.et_window_category);
         etTarget = findViewById(R.id.et_window_target);
-        etNote = findViewById(R.id.et_window_note);
+        etNote = null;
         etRemark = findViewById(R.id.et_window_remark);
         spAsset = findViewById(R.id.sp_asset);
         Button btnSave = findViewById(R.id.btn_window_save);
@@ -183,7 +183,7 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
         }
 
         etAmount.setText(state.amountText);
-        etNote.setText(state.note);
+        if (etNote != null) etNote.setText(state.note);
         etRemark.setText(state.remark);
         etTarget.setText(state.targetObject);
 
@@ -357,7 +357,7 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
         btnSave.setOnClickListener(v -> {
             try {
                 double finalAmountValue = Double.parseDouble(etAmount.getText().toString());
-                String finalNoteText = etNote.getText().toString();
+                String finalNoteText = etNote != null ? etNote.getText().toString() : (state.note != null ? state.note : "");
                 String finalRemarkText = etRemark.getText().toString().trim();
 
                 int checkedId = rgType.getCheckedRadioButtonId();

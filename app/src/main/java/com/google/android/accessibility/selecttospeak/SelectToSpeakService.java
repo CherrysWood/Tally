@@ -75,6 +75,119 @@ public class SelectToSpeakService extends AccessibilityService {
     private static final int NOTIFICATION_ID = 1001;
     private static final String CHANNEL_ID = "monitor_channel";
 
+    private static volatile SelectToSpeakService sInstance;
+
+    public interface ScreenshotCallback {
+        void onSuccess(android.graphics.Bitmap bitmap);
+        void onFailure(String reason);
+    }
+
+    public static boolean isServiceRunning() {
+        return sInstance != null;
+    }
+
+    /**
+     * 判断当前前台活跃窗口是否仍为系统控制中心/通知栏（com.android.systemui）。
+     */
+    public static boolean isSystemUiShadeVisible() {
+        SelectToSpeakService service = sInstance;
+        if (service == null) return false;
+        try {
+            AccessibilityNodeInfo root = service.getRootInActiveWindow();
+            if (root != null) {
+                CharSequence pkg = root.getPackageName();
+                return pkg != null && "com.android.systemui".contentEquals(pkg);
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    public static void dismissNotificationShade() {
+        SelectToSpeakService service = sInstance;
+        if (service == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                service.performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE);
+            } else {
+                service.performGlobalAction(GLOBAL_ACTION_BACK);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "dismissNotificationShade failed", t);
+        }
+    }
+
+    public static void takeScreenshotForAi(ScreenshotCallback callback) {
+        if (callback == null) return;
+        SelectToSpeakService service = sInstance;
+        if (service == null) {
+            callback.onFailure("无障碍服务未运行，请先开启「Tally无障碍记账」");
+            return;
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            callback.onFailure("截屏记账需要 Android 11 及以上系统");
+            return;
+        }
+        try {
+            service.takeScreenshot(
+                    android.view.Display.DEFAULT_DISPLAY,
+                    service.getMainExecutor(),
+                    new TakeScreenshotCallback() {
+                        @Override
+                        public void onSuccess(ScreenshotResult screenshot) {
+                            android.hardware.HardwareBuffer hardwareBuffer = null;
+                            android.graphics.Bitmap hwBitmap = null;
+                            try {
+                                hardwareBuffer = screenshot.getHardwareBuffer();
+                                hwBitmap = android.graphics.Bitmap.wrapHardwareBuffer(
+                                        hardwareBuffer, screenshot.getColorSpace());
+                                if (hwBitmap == null) {
+                                    callback.onFailure("截屏失败：无法读取屏幕图像");
+                                    return;
+                                }
+                                android.graphics.Bitmap softBitmap = hwBitmap.copy(
+                                        android.graphics.Bitmap.Config.ARGB_8888, false);
+                                if (softBitmap == null) {
+                                    callback.onFailure("截屏失败：图像转换失败");
+                                    return;
+                                }
+                                callback.onSuccess(softBitmap);
+                            } catch (Throwable t) {
+                                Log.e(TAG, "Process screenshot failed", t);
+                                callback.onFailure("截屏处理失败：" + (t.getMessage() != null ? t.getMessage() : "未知错误"));
+                            } finally {
+                                if (hwBitmap != null && !hwBitmap.isRecycled()) {
+                                    hwBitmap.recycle();
+                                }
+                                if (hardwareBuffer != null) {
+                                    try {
+                                        hardwareBuffer.close();
+                                    } catch (Throwable ignored) {}
+                                }
+                            }
+                        }
+
+                        @Override
+                        public void onFailure(int errorCode) {
+                            String reason;
+                            if (errorCode == ERROR_TAKE_SCREENSHOT_SECURE_WINDOW) {
+                                reason = "当前页面受隐私保护，无法截屏";
+                            } else if (errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                                reason = "截屏过于频繁，请稍后再试";
+                            } else if (errorCode == ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS) {
+                                reason = "无障碍暂无截屏权限，请重新开关无障碍服务";
+                            } else {
+                                reason = "截屏失败（错误码 " + errorCode + "）";
+                            }
+                            callback.onFailure(reason);
+                        }
+                    }
+            );
+        } catch (Throwable t) {
+            Log.e(TAG, "takeScreenshot threw", t);
+            callback.onFailure("截屏调用异常：" + (t.getMessage() != null ? t.getMessage() : "未知错误"));
+        }
+    }
+
     private TransactionDao dao;
     private AssistantConfig config;
 
@@ -114,41 +227,184 @@ public class SelectToSpeakService extends AccessibilityService {
             "com.ss.android.ugc.lifeservices"    // 抖省省
     ));
 
+    private volatile String currentActivityName = "";
+    private static volatile int pendingTransferTargetAssetId = 0;
+    private static volatile double pendingTransferFee = 0.0;
+    private volatile long pendingScanFirstEventMs = 0L;
+    private final java.util.Map<String, Long> customRuleCooldowns = new java.util.HashMap<>();
+
     // 内部类，用于同时记录数值和识别到的符号
     private final Runnable scanRunnable = new Runnable() {
         @Override
         public void run() {
+            pendingScanFirstEventMs = 0L;
             try {
-                if (config != null && !config.isEnabled()) return;
+                boolean assistantEnabled = (config == null || config.isEnabled());
+                boolean logCaptureEnabled = com.example.budgetapp.util.AutoTrackLogManager.isLogEnabled(SelectToSpeakService.this);
+                if (!assistantEnabled && !logCaptureEnabled) return;
 
                 AccessibilityNodeInfo rootNode = getRootInActiveWindow();
                 if (rootNode == null) return;
 
                 String packageName = rootNode.getPackageName() != null ? rootNode.getPackageName().toString() : "";
 
+                // ======= 全局无差别节点树日志捕获 & 结构化节点快照 =======
+                boolean isLogCaptureOn = logCaptureEnabled
+                        && packageName != null && !packageName.isEmpty()
+                        && !packageName.equals(getPackageName());
+                boolean hasRuleForPkg = assistantEnabled
+                        && packageName != null && !packageName.isEmpty()
+                        && !packageName.equals(getPackageName())
+                        && com.example.budgetapp.a11y.A11yRuleRepository.isRuleEngineEnabled(SelectToSpeakService.this)
+                        && com.example.budgetapp.a11y.A11yRuleRepository.hasEnabledRuleForPackage(SelectToSpeakService.this, packageName);
 
-                // ======= 全局无差别节点树日志捕获 =======
-                // 只有在日志页面的“开启抓取”被打开时才会进行记录，并且排除了本应用避免套娃
-                if (packageName != null && !packageName.isEmpty() && !packageName.equals(getPackageName())) {
-                    // 传入 this 作为上下文去读取本地状态
-                    if (com.example.budgetapp.util.AutoTrackLogManager.isLogEnabled(SelectToSpeakService.this)) {
-                        String appName = getAppNameReadable(packageName);
-                        com.example.budgetapp.util.AutoTrackLogManager.addLog(packageName, "►►► 捕获到 [" + appName + "] 页面刷新 ◄◄◄");
-                        printNodeToManager(rootNode, 0, packageName);
+                com.example.budgetapp.a11y.A11yNodeSnapshot snapshot = null;
+                if (isLogCaptureOn || hasRuleForPkg) {
+                    String readableApp = getAppNameReadable(packageName);
+                    snapshot = com.example.budgetapp.a11y.A11yRuleEngine.captureSnapshot(
+                            rootNode, packageName, readableApp, currentActivityName);
+                }
 
-                        if (packageName != null && !packageName.isEmpty() && !packageName.equals(getPackageName())) {
-                            if (com.example.budgetapp.util.AutoTrackLogManager.isLogEnabled(SelectToSpeakService.this)) {
-// 【核心修复】：在抓取并写入新日志前，必须先从本地加载历史记录，防止新数据覆盖清空历史！
-                                com.example.budgetapp.util.AutoTrackLogManager.loadLogsIfNeeded(SelectToSpeakService.this);
+                if (isLogCaptureOn && snapshot != null) {
+                    com.example.budgetapp.util.AutoTrackLogManager.loadLogsIfNeeded(SelectToSpeakService.this);
+                    com.example.budgetapp.a11y.A11ySnapshotStore.saveSnapshot(SelectToSpeakService.this, snapshot);
+                    String actTag = (currentActivityName != null && !currentActivityName.isEmpty())
+                            ? " (" + currentActivityName + ")" : "";
+                    com.example.budgetapp.util.AutoTrackLogManager.addLog(
+                            packageName,
+                            "►►► 捕获到 [" + snapshot.getAppName() + "]" + actTag + " 节点快照 · " + snapshot.getNodes().size() + " 个节点 ◄◄◄"
+                    );
+                    printNodeToManager(rootNode, 0, packageName);
+                    com.example.budgetapp.util.AutoTrackLogManager.saveLogsToDisk(SelectToSpeakService.this);
+                }
 
-                                String logAppName = getAppNameReadable(packageName);
-                                com.example.budgetapp.util.AutoTrackLogManager.addLog(packageName, "►►► 捕获到 [" + logAppName + "] 页面刷新 ◄◄◄");
-                                printNodeToManager(rootNode, 0, packageName);
+                // 若用户仅开启了“无障碍文本抓取”排查节点而未开启记账助手总开关，抓完节点后直接返回
+                if (!assistantEnabled) return;
 
-                                // 【新增】：整棵节点树扫描并记录完毕后，统一打包保存到本地存储
-                                com.example.budgetapp.util.AutoTrackLogManager.saveLogsToDisk(SelectToSpeakService.this);
+                // ======= 1. 用户自定义无障碍规则优先匹配 =======
+                if (hasRuleForPkg && snapshot != null) {
+                    try {
+                        java.util.List<com.example.budgetapp.a11y.A11yRule> allRules =
+                                com.example.budgetapp.a11y.A11yRuleRepository.loadRules(SelectToSpeakService.this);
+                        java.util.List<com.example.budgetapp.a11y.A11yRule> prioritizedRules = new java.util.ArrayList<>();
+                        boolean legacyOn = com.example.budgetapp.a11y.A11yRuleRepository.isLegacyFallbackEnabled(SelectToSpeakService.this);
+                        for (com.example.budgetapp.a11y.A11yRule r : allRules) {
+                            // 当内置兜底引擎开启时，原有 9 个已硬编码应用的默认模板不抢占原有精细解析器；
+                            // 用户自定义（或编辑过）的规则以及关闭内置兜底时，全部按规则集优先级执行。
+                            boolean isLegacyHandledPkg = TARGET_PACKAGES.contains(r.getPackageName())
+                                    || r.getPackageName().contains("meituan");
+                            if (legacyOn && r.isBuiltIn() && isLegacyHandledPkg) {
+                                continue;
                             }
+                            prioritizedRules.add(r);
                         }
+                        final long nowMs = System.currentTimeMillis();
+                        com.example.budgetapp.a11y.A11yRuleEngine.MatchResult ruleMatch =
+                                com.example.budgetapp.a11y.A11yRuleEngine.matchAndExtract(
+                                        snapshot,
+                                        prioritizedRules,
+                                        (r, amt) -> {
+                                            String key = r.getId() + "|" + Math.round(amt * 100.0);
+                                            Long last = customRuleCooldowns.get(key);
+                                            return last != null && (nowMs - last) < (r.getCooldownSeconds() * 1000L);
+                                        });
+                        if (ruleMatch != null) {
+                            // 对齐旧版内置规则：1) 关窗后 2.5 秒内防重复弹出
+                            if (nowMs - lastWindowDismissTime < 2500L) {
+                                return;
+                            }
+                            // 2) 5 分钟同页面全屏文本指纹防重复弹窗（不同页面同金额新消费不误杀）
+                            StringBuilder pageTextSb = new StringBuilder();
+                            for (com.example.budgetapp.a11y.CapturedNode n : snapshot.getNodes()) {
+                                String dt = n.getDisplayText();
+                                if (!dt.isEmpty()) {
+                                    pageTextSb.append(dt).append('|');
+                                }
+                            }
+                            String signature = ruleMatch.getAmount() + "-" + ruleMatch.getTxType() + "-" + pageTextSb.toString().hashCode();
+                            if (nowMs - lastRecordTime < 300_000L && signature.equals(lastContentSignature)) {
+                                return;
+                            }
+                            lastRecordTime = nowMs;
+                            lastContentSignature = signature;
+
+                            String cdKey = ruleMatch.getRule().getId() + "|" + Math.round(ruleMatch.getAmount() * 100.0);
+                            customRuleCooldowns.put(cdKey, nowMs);
+
+                            String noteText = !ruleMatch.getRemark().isEmpty()
+                                    ? ruleMatch.getRemark()
+                                    : (snapshot.getAppName() + "自动记账");
+                            int matchedAssetId = -1;
+                            if (!ruleMatch.getAssetText().isEmpty()) {
+                                matchedAssetId = AutoAssetManager.matchAsset(
+                                        SelectToSpeakService.this, packageName, ruleMatch.getAssetText());
+                            }
+                            int matchedTargetAssetId = -1;
+                            if (!ruleMatch.getTargetAssetText().isEmpty()) {
+                                matchedTargetAssetId = AutoAssetManager.matchAsset(
+                                        SelectToSpeakService.this, packageName, ruleMatch.getTargetAssetText());
+                            }
+                            boolean isTransferMatch = (ruleMatch.getTxType() == 2);
+                            String cat = isTransferMatch
+                                    ? "资产互转"
+                                    : (!ruleMatch.getFixedCategory().isEmpty() ? ruleMatch.getFixedCategory() : "其他");
+                            if (isTransferMatch && (!ruleMatch.getAssetText().isEmpty() || !ruleMatch.getTargetAssetText().isEmpty())) {
+                                String route = ruleMatch.getAssetText() + " -> " + ruleMatch.getTargetAssetText();
+                                noteText = ruleMatch.getRemark().isEmpty() ? route : (route + " | 备注: " + ruleMatch.getRemark());
+                            }
+                            SharedPreferences prefs = getSharedPreferences("app_prefs", MODE_PRIVATE);
+                            String defaultSym = prefs.getString("default_currency_symbol", "¥");
+
+                            String typeDesc = ruleMatch.getTxType() == 1 ? "收入" : (isTransferMatch ? "转账" : "支出");
+                            com.example.budgetapp.util.AutoTrackLogManager.addAppLog(
+                                    com.example.budgetapp.util.AutoTrackLogManager.LEVEL_INFO,
+                                    com.example.budgetapp.util.AutoTrackLogManager.MODULE_A11Y,
+                                    "A11yRuleEngine",
+                                    String.format(Locale.CHINA, "[规则命中] %s | %s %.2f | 备注=%s | 资产=%s%s",
+                                            ruleMatch.getRule().getName(),
+                                            typeDesc,
+                                            ruleMatch.getAmount(),
+                                            noteText,
+                                            ruleMatch.getAssetText(),
+                                            ruleMatch.getTargetAssetText().isEmpty() ? "" : (" -> " + ruleMatch.getTargetAssetText()))
+                            );
+
+                            if (isTransferMatch) {
+                                int fromId = matchedAssetId > 0 ? matchedAssetId : 0;
+                                int toId = matchedTargetAssetId > 0 ? matchedTargetAssetId : 0;
+                                pendingTransferTargetAssetId = toId;
+                                if (ruleMatch.getRule().getTriggerMode() == com.example.budgetapp.a11y.A11yRule.TRIGGER_FORCE_SILENT
+                                        || !Settings.canDrawOverlays(SelectToSpeakService.this)) {
+                                    saveTransferToDatabase(ruleMatch.getAmount(), noteText, ruleMatch.getRemark(),
+                                            fromId, toId, 0.0, defaultSym, ruleMatch.getTimeMillis());
+                                } else {
+                                    showConfirmWindow(ruleMatch.getAmount(), 2, "资产互转",
+                                            noteText, matchedAssetId, defaultSym, ruleMatch.getTimeMillis());
+                                }
+                            } else if (ruleMatch.getRule().getTriggerMode() == com.example.budgetapp.a11y.A11yRule.TRIGGER_FORCE_SILENT) {
+                                int finalAsset = matchedAssetId > 0 ? matchedAssetId : 0;
+                                saveToDatabase(ruleMatch.getAmount(), ruleMatch.getTxType(), cat, "",
+                                        noteText, ruleMatch.getRemark(), finalAsset, defaultSym, "", ruleMatch.getTimeMillis());
+                            } else {
+                                showConfirmWindow(ruleMatch.getAmount(), ruleMatch.getTxType(), cat,
+                                        noteText, matchedAssetId, defaultSym, ruleMatch.getTimeMillis());
+                            }
+                            return;
+                        }
+                    } catch (Throwable t) {
+                        Log.e(TAG, "Custom rule engine error", t);
+                    }
+                }
+
+                // 若用户关闭了旧版内置微信/支付宝硬编码兜底，直接结束
+                if (!com.example.budgetapp.a11y.A11yRuleRepository.isLegacyFallbackEnabled(SelectToSpeakService.this)) {
+                    return;
+                }
+
+                // ======= 1b. 内置兜底：微信 / 支付宝常见转账与还款场景识别 =======
+                if ("com.tencent.mm".equals(packageName) || "com.eg.android.AlipayGphone".equals(packageName)) {
+                    if (tryHandleBuiltInTransfer(rootNode, packageName)) {
+                        return;
                     }
                 }
                 // =====================================
@@ -262,7 +518,7 @@ public class SelectToSpeakService extends AccessibilityService {
                 // ============================
 
                 scanAndAnalyze(rootNode, packageName);
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 Log.e(TAG, "Scan error", e);
             }
         }
@@ -282,8 +538,8 @@ public class SelectToSpeakService extends AccessibilityService {
         String className = node.getClassName() != null ? node.getClassName().toString() : "null";
         String viewId = node.getViewIdResourceName() != null ? node.getViewIdResourceName() : "null";
 
-        // 过滤无意义空节点
-        if (!"null".equals(text) || !"null".equals(desc) || !"null".equals(viewId)) {
+        // 过滤无意义空文本布局节点（仅保留含 text 或 contentDescription 的可读节点）
+        if (!"null".equals(text) || !"null".equals(desc)) {
             String shortClass = className.contains(".") ? className.substring(className.lastIndexOf('.') + 1) : className;
 
             // 非根节点加一个小巧的折线箭头，视觉更清晰
@@ -309,6 +565,7 @@ public class SelectToSpeakService extends AccessibilityService {
     @Override
     public void onServiceConnected() {
         super.onServiceConnected();
+        sInstance = this;
         config = new AssistantConfig(this);
         KeywordManager.initDefaults(this);
 
@@ -345,22 +602,47 @@ public class SelectToSpeakService extends AccessibilityService {
             // 忽略读取异常
         }
 
-        // 🌟 3. 如果【没有开启】日志功能，则执行严格的包名白名单拦截（省电、防误杀）
+        // 仅记录真实页面 Activity 类名，过滤 FrameLayout/Dialog/Toast 等临时控件类名防止覆盖页面名
+        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.getClassName() != null) {
+            String cls = event.getClassName().toString();
+            if (!cls.isEmpty()
+                    && !cls.startsWith("android.widget.")
+                    && !cls.startsWith("android.view.")
+                    && !cls.startsWith("android.app.Dialog")
+                    && !cls.startsWith("android.app.AlertDialog")
+                    && !cls.startsWith("androidx.")
+                    && !cls.startsWith("com.android.internal.")) {
+                currentActivityName = cls;
+            }
+        }
+
+        // 🌟 3. 如果【没有开启】日志功能，则执行包名白名单 + 已启用自定义规则包名放行
         if (!isLogEnabled) {
-            boolean isTargetApp = TARGET_PACKAGES.contains(packageName) || packageName.contains("meituan");
+            boolean hasCustomRule = com.example.budgetapp.a11y.A11yRuleRepository.isRuleEngineEnabled(this)
+                    && com.example.budgetapp.a11y.A11yRuleRepository.hasEnabledRuleForPackage(this, packageName);
+            boolean isTargetApp = hasCustomRule || TARGET_PACKAGES.contains(packageName) || packageName.contains("meituan");
             if (!isTargetApp) {
-                return; // 既不在白名单，也没开日志，直接抛弃事件！
+                return; // 既不在白名单，也没配置规则，也没开日志，直接抛弃事件！
             }
         }
         // 如果 isLogEnabled 为 true，代码会顺畅往下走，放行所有应用的事件
 
         if (config == null) config = new AssistantConfig(this);
-        if (!config.isEnabled()) return;
+        // 若开启了“无障碍文本抓取”，即使记账助手总开关关闭也放行抓取节点
+        if (!config.isEnabled() && !isLogEnabled) return;
 
-        handler.removeCallbacks(scanRunnable);
         if (isWindowShowing) return;
 
-        handler.postDelayed(scanRunnable, 300);
+        // 防抖但防止持续动画页面饿死，且超 1500ms 自动自愈重调度
+        long now = System.currentTimeMillis();
+        if (pendingScanFirstEventMs == 0L || (now - pendingScanFirstEventMs) > 1500L) {
+            pendingScanFirstEventMs = now;
+            handler.removeCallbacks(scanRunnable);
+            handler.postDelayed(scanRunnable, 300);
+        } else if (now - pendingScanFirstEventMs < 900L) {
+            handler.removeCallbacks(scanRunnable);
+            handler.postDelayed(scanRunnable, 300);
+        }
     }
 
     private void scanAndAnalyze(AccessibilityNodeInfo node, String currentPackageName) {
@@ -624,8 +906,6 @@ public class SelectToSpeakService extends AccessibilityService {
             pendingSuggestedCat = null;
             pendingSuggestedSub = null;
             saveToDatabase(amount, type, category, subCategory, note + " (后台)", "", finalAssetId, initialSymbol, "", transactionTime);
-            com.example.budgetapp.util.BookkeepingToastHelper.show(
-                    this, "无障碍自动记账", type, amount, category, subCategory, note);
             return;
         }
 
@@ -696,9 +976,7 @@ public class SelectToSpeakService extends AccessibilityService {
             params.height = WindowManager.LayoutParams.MATCH_PARENT;
             params.flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_DIM_BEHIND;
             params.dimAmount = 0.5f;
-            params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN;
-            params.gravity = Gravity.CENTER;
-            params.y = -350;
+            com.example.budgetapp.miuix.MiuixQuickOverlayController.configureLayoutParams(this, params);
 
             ContextThemeWrapper themeContext = new ContextThemeWrapper(this, R.style.Theme_BudgetApp);
             LayoutInflater inflater = LayoutInflater.from(themeContext);
@@ -727,10 +1005,28 @@ public class SelectToSpeakService extends AccessibilityService {
             RecyclerView rvCategory = floatView.findViewById(R.id.rv_window_category);
             EditText etCategory = floatView.findViewById(R.id.et_window_category);
             EditText etTarget = floatView.findViewById(R.id.et_window_target);
-            EditText etNote = floatView.findViewById(R.id.et_window_note);
             EditText etRemark = floatView.findViewById(R.id.et_window_remark);
             Spinner spAsset = floatView.findViewById(R.id.sp_asset);
+            long initialAaTakeoverId = (type == 0)
+                    ? com.example.budgetapp.aa.AaQuickRecordHelper.getTakeoverLedgerId(getApplicationContext())
+                    : 0L;
+            final com.example.budgetapp.util.LedgerSpinnerHelper.Binding ledgerBinding =
+                    com.example.budgetapp.util.LedgerSpinnerHelper.attachAboveAnchor(
+                            themeContext, getApplicationContext(), spAsset, false, initialAaTakeoverId
+                    );
             Button btnSave = floatView.findViewById(R.id.btn_window_save);
+            ledgerBinding.setOnLedgerSelectedListener(selectedLedger -> {
+                boolean isAa = selectedLedger != null && selectedLedger.isAaMode();
+                if (isAa) {
+                    if (spAsset != null) spAsset.setVisibility(View.GONE);
+                    if (btnSave != null) btnSave.setText("记入 AA");
+                } else {
+                    if (spAsset != null) {
+                        spAsset.setVisibility(config.isAssetsEnabled() ? View.VISIBLE : View.GONE);
+                    }
+                    if (btnSave != null) btnSave.setText("保存");
+                }
+            });
             Button btnCancel = floatView.findViewById(R.id.btn_window_cancel);
             Button btnTakePhoto = floatView.findViewById(R.id.btn_window_take_photo);
             Button btnViewPhoto = floatView.findViewById(R.id.btn_window_view_photo);
@@ -766,8 +1062,12 @@ public class SelectToSpeakService extends AccessibilityService {
             }
             // ================= 【新增】不计入预算逻辑结束 =================
 
+            final long[] selectedTime = { transactionTime > 0L ? transactionTime : System.currentTimeMillis() };
             etAmount.setText(String.valueOf(amount));
-            etNote.setText(note);
+            String extractedRemark = com.example.budgetapp.util.ThemeConfig.extractEditableRemark(note, "");
+            if (etRemark != null && extractedRemark != null && !extractedRemark.isEmpty()) {
+                etRemark.setText(extractedRemark);
+            }
 
             if (isCurrencyEnabled) {
                 btnCurrency.setVisibility(View.VISIBLE);
@@ -866,12 +1166,37 @@ public class SelectToSpeakService extends AccessibilityService {
             // 首次渲染：显示预测/兜底得到的分类
             refreshCategoryHint(tvCategoryHint, selectedCategory[0], selectedSubCategory, etCategory);
 
-            if (type == 1) {
+            View cardCategory = floatView.findViewById(R.id.card_window_category);
+            View layoutLedgerAssetRow = floatView.findViewById(R.id.layout_ledger_asset_row);
+            View layoutTransfer = floatView.findViewById(R.id.layout_window_transfer);
+            Spinner spTransferFrom = floatView.findViewById(R.id.sp_window_transfer_from);
+            Spinner spTransferTo = floatView.findViewById(R.id.sp_window_transfer_to);
+            TextView btnTransferSwap = floatView.findViewById(R.id.btn_window_transfer_swap);
+            EditText etTransferFee = floatView.findViewById(R.id.et_window_transfer_fee);
+            final List<AssetAccount> transferAssets = new ArrayList<>();
+            final int initTransferToId = pendingTransferTargetAssetId;
+
+            if (type == 2) {
+                rgType.check(R.id.rb_window_transfer);
+                if (cardCategory != null) cardCategory.setVisibility(View.GONE);
+                if (layoutLedgerAssetRow != null) layoutLedgerAssetRow.setVisibility(View.GONE);
+                if (layoutTransfer != null) layoutTransfer.setVisibility(View.VISIBLE);
+            } else if (type == 1) {
                 rgType.check(R.id.rb_window_income);
             } else {
                 rgType.check(R.id.rb_window_expense);
             }
             rgType.setOnCheckedChangeListener((group, checkedId) -> {
+                boolean isTransfer = (checkedId == R.id.rb_window_transfer);
+                if (cardCategory != null) cardCategory.setVisibility(isTransfer ? View.GONE : View.VISIBLE);
+                if (layoutLedgerAssetRow != null) layoutLedgerAssetRow.setVisibility(isTransfer ? View.GONE : View.VISIBLE);
+                if (layoutTransfer != null) layoutTransfer.setVisibility(isTransfer ? View.VISIBLE : View.GONE);
+                if (isTransfer) {
+                    selectedCategory[0] = "资产互转";
+                    selectedSubCategory = null;
+                    refreshCategoryHint(tvCategoryHint, selectedCategory[0], selectedSubCategory, etCategory);
+                    return;
+                }
                 if (checkedId == R.id.rb_window_income) {
                     rvCategory.setVisibility(View.VISIBLE);
                     etTarget.setVisibility(View.GONE);
@@ -907,32 +1232,64 @@ public class SelectToSpeakService extends AccessibilityService {
             });
 
             if (config == null) config = new AssistantConfig(this);
-            if (config.isAssetsEnabled()) {
-                spAsset.setVisibility(View.VISIBLE);
-                com.example.budgetapp.util.AssetSpinnerAdapter adapter = new com.example.budgetapp.util.AssetSpinnerAdapter(themeContext);
+            final com.example.budgetapp.util.AssetSpinnerAdapter transferFromAdapter =
+                    spTransferFrom != null ? new com.example.budgetapp.util.AssetSpinnerAdapter(themeContext) : null;
+            final com.example.budgetapp.util.AssetSpinnerAdapter transferToAdapter =
+                    spTransferTo != null ? new com.example.budgetapp.util.AssetSpinnerAdapter(themeContext) : null;
+            if (spTransferFrom != null && transferFromAdapter != null) {
+                spTransferFrom.setAdapter(transferFromAdapter);
+                com.example.budgetapp.util.AssetSpinnerAdapter.limitDropDownHeight(spTransferFrom);
+            }
+            if (spTransferTo != null && transferToAdapter != null) {
+                spTransferTo.setAdapter(transferToAdapter);
+                com.example.budgetapp.util.AssetSpinnerAdapter.limitDropDownHeight(spTransferTo);
+            }
+            if (btnTransferSwap != null && spTransferFrom != null && spTransferTo != null) {
+                btnTransferSwap.setOnClickListener(v -> {
+                    com.example.budgetapp.util.HapticUtils.tap(v);
+                    int f = spTransferFrom.getSelectedItemPosition();
+                    int t = spTransferTo.getSelectedItemPosition();
+                    if (f >= 0 && t >= 0) {
+                        spTransferFrom.setSelection(t);
+                        spTransferTo.setSelection(f);
+                    }
+                });
+            }
+
+            final com.example.budgetapp.util.AssetSpinnerAdapter adapter =
+                    config.isAssetsEnabled() ? new com.example.budgetapp.util.AssetSpinnerAdapter(themeContext) : null;
+            if (adapter != null) {
+                spAsset.setVisibility(ledgerBinding.isSelectedAaLedger() ? View.GONE : View.VISIBLE);
                 spAsset.setAdapter(adapter);
                 com.example.budgetapp.util.AssetSpinnerAdapter.limitDropDownHeight(spAsset);
+            } else {
+                spAsset.setVisibility(View.GONE);
+            }
 
-                AppDatabase.databaseWriteExecutor.execute(() -> {
-                    // 【修改】同时加载资产(0)和负债(1)
-                    List<AssetAccount> assets = AppDatabase.getDatabase(this).assetAccountDao().getAssetsByTypeSync(0);
-                    List<AssetAccount> liabilities = AppDatabase.getDatabase(this).assetAccountDao().getAssetsByTypeSync(1);
+            AppDatabase.databaseWriteExecutor.execute(() -> {
+                List<AssetAccount> assets = AppDatabase.getDatabase(this).assetAccountDao().getAssetsByTypeSync(0);
+                List<AssetAccount> liabilities = AppDatabase.getDatabase(this).assetAccountDao().getAssetsByTypeSync(1);
 
-                    loadedAssets.clear();
-                    AssetAccount noAsset = new AssetAccount("不关联资产", 0, 0);
-                    noAsset.id = 0;
-                    loadedAssets.add(noAsset);
+                loadedAssets.clear();
+                AssetAccount noAsset = new AssetAccount("不关联资产", 0, 0);
+                noAsset.id = 0;
+                loadedAssets.add(noAsset);
+                transferAssets.clear();
 
-                    if (assets != null) loadedAssets.addAll(assets);
-                    if (liabilities != null) loadedAssets.addAll(liabilities);
+                if (assets != null) {
+                    loadedAssets.addAll(assets);
+                    transferAssets.addAll(assets);
+                }
+                if (liabilities != null) {
+                    loadedAssets.addAll(liabilities);
+                    transferAssets.addAll(liabilities);
+                }
 
-                    int targetAssetId = (matchedAssetId > 0) ? matchedAssetId : config.getDefaultAssetId();
+                int targetAssetId = (matchedAssetId > 0) ? matchedAssetId : config.getDefaultAssetId();
 
-                    // 【删除】或注释掉 List<String> names 相关的遍历代码
-
-                    handler.post(() -> {
+                handler.post(() -> {
+                    if (adapter != null) {
                         adapter.clear();
-                        // 【修改】直接把 loadedAssets (实体类列表) 丢给 Adapter
                         adapter.addAll(loadedAssets);
                         adapter.notifyDataSetChanged();
                         for (int i = 0; i < loadedAssets.size(); i++) {
@@ -941,29 +1298,81 @@ public class SelectToSpeakService extends AccessibilityService {
                                 break;
                             }
                         }
-                    });
+                    }
+                    if (transferFromAdapter != null && transferToAdapter != null) {
+                        transferFromAdapter.clear();
+                        transferFromAdapter.addAll(transferAssets);
+                        transferFromAdapter.notifyDataSetChanged();
+                        transferToAdapter.clear();
+                        transferToAdapter.addAll(transferAssets);
+                        transferToAdapter.notifyDataSetChanged();
+                        if (!transferAssets.isEmpty()) {
+                            int fIdx = 0;
+                            for (int i = 0; i < transferAssets.size(); i++) {
+                                if (transferAssets.get(i).id == targetAssetId) { fIdx = i; break; }
+                            }
+                            int tIdx = transferAssets.size() > 1 ? (fIdx == 0 ? 1 : 0) : 0;
+                            if (initTransferToId > 0) {
+                                for (int i = 0; i < transferAssets.size(); i++) {
+                                    if (transferAssets.get(i).id == initTransferToId) { tIdx = i; break; }
+                                }
+                            }
+                            spTransferFrom.setSelection(fIdx);
+                            spTransferTo.setSelection(tIdx);
+                        }
+                    }
                 });
-            } else {
-                spAsset.setVisibility(View.GONE);
-            }
+            });
 
             btnSave.setOnClickListener(v -> {
                 try {
                     double finalAmountValue = Double.parseDouble(etAmount.getText().toString());
-                    String finalNoteText = etNote.getText().toString();
+                    String finalNoteText = com.example.budgetapp.miuix.MiuixQuickOverlayController.formatNoteTimestamp(selectedTime[0]);
                     String finalRemarkText = etRemark.getText().toString().trim();
 
                     int checkedId = rgType.getCheckedRadioButtonId();
                     int finalTypeInt = 0;
                     if (checkedId == R.id.rb_window_income) finalTypeInt = 1;
+                    else if (checkedId == R.id.rb_window_transfer) finalTypeInt = 2;
                     else if (checkedId == R.id.rb_window_liability) finalTypeInt = 3;
                     else if (checkedId == R.id.rb_window_loan) finalTypeInt = 4;
 
                     String finalCatName = selectedCategory[0];
                     String targetObject = null;
                     int liabilityLoanType = -1;
+                    int assetIdInt = 0;
 
-                    if (checkedId == R.id.rb_window_liability) {
+                    if (finalTypeInt == 2) {
+                        finalCatName = "资产互转";
+                        if (transferAssets.size() < 2) {
+                            Toast.makeText(this, "请先在资产页添加至少两个账户", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        int fPos = spTransferFrom != null ? spTransferFrom.getSelectedItemPosition() : -1;
+                        int tPos = spTransferTo != null ? spTransferTo.getSelectedItemPosition() : -1;
+                        if (fPos < 0 || fPos >= transferAssets.size() || tPos < 0 || tPos >= transferAssets.size()) {
+                            Toast.makeText(this, "请选择转出和转入账户", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        AssetAccount fromAcc = transferAssets.get(fPos);
+                        AssetAccount toAcc = transferAssets.get(tPos);
+                        if (fromAcc.id == toAcc.id) {
+                            Toast.makeText(this, "转出和转入账户不能相同", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        assetIdInt = fromAcc.id;
+                        pendingTransferTargetAssetId = toAcc.id;
+                        pendingTransferFee = 0.0;
+                        if (etTransferFee != null) {
+                            String feeStr = etTransferFee.getText().toString().trim();
+                            if (!feeStr.isEmpty()) {
+                                pendingTransferFee = Math.max(0.0, Double.parseDouble(feeStr));
+                            }
+                        }
+                        if (finalRemarkText.isEmpty()) {
+                            finalRemarkText = fromAcc.name + " → " + toAcc.name;
+                        }
+                    } else if (checkedId == R.id.rb_window_liability) {
                         targetObject = etTarget.getText().toString().trim();
                         if (targetObject.isEmpty()) { Toast.makeText(this, "请输入负债对象", Toast.LENGTH_SHORT).show(); return; }
                         liabilityLoanType = 1;
@@ -976,8 +1385,7 @@ public class SelectToSpeakService extends AccessibilityService {
                         finalCatName = !customInput.isEmpty() ? customInput : (finalTypeInt == 1 ? "退款" : "其他");
                     }
 
-                    int assetIdInt = 0;
-                    if (config.isAssetsEnabled() && spAsset.getSelectedItemPosition() < loadedAssets.size()) {
+                    if (finalTypeInt != 2 && config.isAssetsEnabled() && spAsset.getSelectedItemPosition() < loadedAssets.size()) {
                         assetIdInt = loadedAssets.get(spAsset.getSelectedItemPosition()).id;
                     }
 
@@ -991,11 +1399,10 @@ public class SelectToSpeakService extends AccessibilityService {
                     }
 
                     // 【核心】：带上对方资产信息
-                    // 【修改】：末尾加上 isExcludedFromBudget[0]
-                    saveToDatabase(finalAmountValue, finalTypeInt, finalCatName, selectedSubCategory, finalNoteText, finalRemarkText, assetIdInt, finalSymbol, currentPhotoPath[0], transactionTime, targetObject, liabilityLoanType, isExcludedFromBudget[0]);
+                    // 【修改】：末尾加上 isExcludedFromBudget[0] 与 selectedLedgerId
+                    long selectedLedgerId = ledgerBinding.getSelectedLedgerId();
+                    saveToDatabase(finalAmountValue, finalTypeInt, finalCatName, selectedSubCategory, finalNoteText, finalRemarkText, assetIdInt, finalSymbol, currentPhotoPath[0], selectedTime[0], targetObject, liabilityLoanType, isExcludedFromBudget[0], selectedLedgerId);
                     closeWindow(windowManager, floatView);
-                    com.example.budgetapp.util.BookkeepingToastHelper.show(
-                            this, "无障碍自动记账", finalTypeInt, finalAmountValue, finalCatName, selectedSubCategory, finalRemarkText);
                 } catch (Exception e) {
                     Toast.makeText(this, "金额错误", Toast.LENGTH_SHORT).show();
                 }
@@ -1003,7 +1410,18 @@ public class SelectToSpeakService extends AccessibilityService {
 
             btnCancel.setOnClickListener(v -> closeWindow(windowManager, floatView));
             com.example.budgetapp.miuix.MiuixViewStyler.applyToViewTree(this, floatView);
-            com.example.budgetapp.miuix.MiuixViewStyler.applyHyperOsGlassLayoutParams(this, params);
+            com.example.budgetapp.miuix.MiuixQuickOverlayController.attach(
+                    themeContext,
+                    floatView,
+                    true,
+                    selectedTime[0],
+                    ts -> selectedTime[0] = ts,
+                    selectedSubCategory,
+                    sub -> {
+                        selectedSubCategory = sub;
+                        refreshCategoryHint(tvCategoryHint, selectedCategory[0], selectedSubCategory, etCategory);
+                    }
+            );
             windowManager.addView(floatView, params);
 
         } catch (Exception e) {
@@ -1236,26 +1654,124 @@ public class SelectToSpeakService extends AccessibilityService {
 
     // 兼容方法 1：无交易时间，无对方资产对象
     private void saveToDatabase(double amount, int type, String category, String subCategory, String note, String remark, int assetId, String currencySymbol, String photoPath) {
-        // 后台默认传入 false
-        saveToDatabase(amount, type, category, subCategory, note, remark, assetId, currencySymbol, photoPath, System.currentTimeMillis(), null, -1, false);
+        // 后台默认传入 false，静默记账传入 ledgerId=0L 写入默认账本
+        saveToDatabase(amount, type, category, subCategory, note, remark, assetId, currencySymbol, photoPath, System.currentTimeMillis(), null, -1, false, 0L);
+    }
+
+    private void saveTransferToDatabase(double amount, String note, String remark, int fromAssetId, int toAssetId, double transferFee, String currencySymbol, long transactionTime) {
+        pendingTransferTargetAssetId = toAssetId;
+        saveToDatabase(amount, 2, "资产互转", "", note, remark, fromAssetId, currencySymbol, "", transactionTime, null, -1, false, 0L);
+    }
+
+    private boolean tryHandleBuiltInTransfer(AccessibilityNodeInfo rootNode, String packageName) {
+        try {
+            long nowMs = System.currentTimeMillis();
+            if (nowMs - lastWindowDismissTime < 2500L) return false;
+            com.example.budgetapp.a11y.A11yNodeSnapshot snap =
+                    com.example.budgetapp.a11y.A11yRuleEngine.captureSnapshot(rootNode, packageName, getAppNameReadable(packageName), currentActivityName);
+            if (snap.getNodes().isEmpty()) return false;
+            StringBuilder sb = new StringBuilder();
+            for (com.example.budgetapp.a11y.CapturedNode n : snap.getNodes()) {
+                String dt = n.getDisplayText();
+                if (!dt.isEmpty()) sb.append(dt).append('\n');
+            }
+            String fullText = sb.toString();
+            String[] transferSignals = {"零钱提现", "零钱充值", "信用卡还款", "还花呗", "花呗还款", "还白条", "余额宝转入", "余额宝转出", "转入零钱通", "零钱通转出"};
+            String matchedSignal = null;
+            for (String sig : transferSignals) {
+                if (fullText.contains(sig)) {
+                    matchedSignal = sig;
+                    break;
+                }
+            }
+            if (matchedSignal == null) return false;
+            boolean isCompletePage = fullText.contains("完成") || fullText.contains("成功") || fullText.contains("已提交") || fullText.contains("已存入") || fullText.contains("还款成功");
+            if (!isCompletePage) return false;
+
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("[¥￥]?\\s*([0-9]+(?:\\.[0-9]{1,2})?)").matcher(fullText);
+            double bestAmt = 0.0;
+            while (m.find()) {
+                try {
+                    double v = Double.parseDouble(m.group(1));
+                    if (v > bestAmt && v < 10_000_000.0) bestAmt = v;
+                } catch (Exception ignored) {}
+            }
+            if (bestAmt <= 0.0) return false;
+
+            String sig = bestAmt + "-2-" + fullText.hashCode();
+            if (nowMs - lastRecordTime < 300_000L && sig.equals(lastContentSignature)) return true;
+            lastRecordTime = nowMs;
+            lastContentSignature = sig;
+
+            int fromId = AutoAssetManager.matchAsset(this, packageName, fullText);
+            int toId = 0;
+            if (matchedSignal.contains("花呗")) toId = AutoAssetManager.matchAsset(this, packageName, "花呗");
+            else if (matchedSignal.contains("白条")) toId = AutoAssetManager.matchAsset(this, packageName, "白条");
+            else if (matchedSignal.contains("零钱充值")) toId = AutoAssetManager.matchAsset(this, packageName, "微信零钱");
+            else if (matchedSignal.contains("余额宝转入")) toId = AutoAssetManager.matchAsset(this, packageName, "余额宝");
+            if (toId == fromId) toId = 0;
+
+            SharedPreferences prefs = getSharedPreferences("app_prefs", MODE_PRIVATE);
+            String defaultSym = prefs.getString("default_currency_symbol", "¥");
+            pendingTransferTargetAssetId = Math.max(0, toId);
+            if (!Settings.canDrawOverlays(this)) {
+                saveTransferToDatabase(bestAmt, matchedSignal, matchedSignal, Math.max(0, fromId), Math.max(0, toId), 0.0, defaultSym, nowMs);
+            } else {
+                showConfirmWindow(bestAmt, 2, "资产互转", matchedSignal, fromId, defaultSym, nowMs);
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     // 兼容方法 2：有交易时间，无对方资产对象
     private void saveToDatabase(double amount, int type, String category, String subCategory, String note, String remark, int assetId, String currencySymbol, String photoPath, long transactionTime) {
-        // 后台默认传入 false
-        saveToDatabase(amount, type, category, subCategory, note, remark, assetId, currencySymbol, photoPath, transactionTime, null, -1, false);
+        // 后台默认传入 false，静默记账传入 ledgerId=0L 写入默认账本
+        saveToDatabase(amount, type, category, subCategory, note, remark, assetId, currencySymbol, photoPath, transactionTime, null, -1, false, 0L);
     }
 
-    // 2. 修改现有的 saveToDatabase 方法（增加 long transactionTime 参数）
+    // 2. 修改现有的 saveToDatabase 方法（增加 long transactionTime 与 long ledgerId 参数）
     // 核心入库方法
-    private void saveToDatabase(double amount, int type, String category, String subCategory, String note, String remark, int assetId, String currencySymbol, String photoPath, long transactionTime, String targetObject, int liabilityLoanType, boolean excludeFromBudget) {
-        saveTransactionToDatabase(getApplicationContext(), amount, type, category, subCategory, note, remark, assetId, currencySymbol, photoPath, transactionTime, targetObject, liabilityLoanType, excludeFromBudget);
+    private void saveToDatabase(double amount, int type, String category, String subCategory, String note, String remark, int assetId, String currencySymbol, String photoPath, long transactionTime, String targetObject, int liabilityLoanType, boolean excludeFromBudget, long ledgerId) {
+        saveTransactionToDatabase(getApplicationContext(), amount, type, category, subCategory, note, remark, assetId, currencySymbol, photoPath, transactionTime, targetObject, liabilityLoanType, excludeFromBudget, ledgerId);
     }
 
     public static void saveTransactionToDatabase(Context context, double amount, int type, String category, String subCategory, String note, String remark, int assetId, String currencySymbol, String photoPath, long transactionTime, String targetObject, int liabilityLoanType, boolean excludeFromBudget) {
+        saveTransactionToDatabase(context, amount, type, category, subCategory, note, remark, assetId, currencySymbol, photoPath, transactionTime, targetObject, liabilityLoanType, excludeFromBudget, -1L);
+    }
+
+    public static void saveTransactionToDatabase(Context context, double amount, int type, String category, String subCategory, String note, String remark, int assetId, String currencySymbol, String photoPath, long transactionTime, String targetObject, int liabilityLoanType, boolean excludeFromBudget, long ledgerId) {
         Context appContext = context.getApplicationContext();
         AppDatabase.databaseWriteExecutor.execute(() -> {
             AppDatabase db = AppDatabase.getDatabase(appContext);
+            if (ledgerId > 0L) {
+                com.example.budgetapp.database.LedgerEntity targetLedger = db.ledgerDao().getLedgerByIdSync(ledgerId);
+                if (targetLedger != null && targetLedger.isAaMode()) {
+                    if (type == 0) {
+                        com.example.budgetapp.aa.AaQuickRecordHelper.QuickAaInsertResult res =
+                                com.example.budgetapp.aa.AaQuickRecordHelper.insertQuickAaExpenseSync(
+                                        appContext,
+                                        ledgerId,
+                                        amount,
+                                        category,
+                                        subCategory,
+                                        note,
+                                        remark,
+                                        transactionTime
+                                );
+                        if (res != null) {
+                            String tip = String.format(
+                                    Locale.CHINA,
+                                    "[AA·%s] 已记入 %.2f（%s买单·%d人均摊）",
+                                    res.getLedgerName(), amount, res.getPayerName(), res.getMemberCount()
+                            );
+                            new Handler(Looper.getMainLooper()).post(() -> Toast.makeText(appContext, tip, Toast.LENGTH_SHORT).show());
+                        }
+                        return;
+                    }
+                }
+            }
 
             Transaction t = new Transaction();
             t.date = transactionTime;
@@ -1266,11 +1782,36 @@ public class SelectToSpeakService extends AccessibilityService {
             t.note = note;
             t.remark = remark;
             t.assetId = assetId;
+            if (type == 2) {
+                t.targetAssetId = pendingTransferTargetAssetId;
+                t.transferFee = Math.max(0.0, pendingTransferFee);
+                pendingTransferTargetAssetId = 0;
+                pendingTransferFee = 0.0;
+            }
             t.currencySymbol = currencySymbol;
             t.photoPath = photoPath;
             t.targetObject = targetObject;
             t.excludeFromBudget = excludeFromBudget;
+            t.ledgerId = ledgerId > 0L
+                    ? ledgerId
+                    : com.example.budgetapp.util.LedgerManager.getDefaultLedgerIdSync(appContext);
+
+            // 跨通道防重复记账：若近期已有同类型同金额账单，智能合并字段并跳过重复写入与重复扣款
+            int mergedId = com.example.budgetapp.util.TransactionDedupEngine.tryMergeAutoDuplicateSync(
+                    appContext, t, "无障碍自动记账");
+            if (mergedId > 0) {
+                com.example.budgetapp.util.AutoTrackLogManager.addAppLog(
+                        com.example.budgetapp.util.AutoTrackLogManager.LEVEL_INFO,
+                        com.example.budgetapp.util.AutoTrackLogManager.MODULE_A11Y,
+                        "TransactionDedup",
+                        String.format(Locale.CHINA, "[防重合并·无障碍] 命中已有账单 txId=%d ¥%.2f，已智能补全字段并跳过重复入账", mergedId, amount)
+                );
+                return;
+            }
             db.transactionDao().insert(t);
+            com.example.budgetapp.util.BookkeepingToastHelper.show(
+                    appContext, "无障碍自动记账", type, amount, category, subCategory,
+                    (remark != null && !remark.isEmpty()) ? remark : note);
 
             // 【向量分类】保存即学习（FR-5.5）：异步入队，失败静默，不影响记账
             try {
@@ -1279,6 +1820,30 @@ public class SelectToSpeakService extends AccessibilityService {
                                 pendingSuggestedCat, pendingSuggestedSub);
             } catch (Throwable e) {
                 Log.w("AutoTrackService", "enqueue vector sample failed", e);
+            }
+
+            // 0b. 若为转账（type == 2），同步扣减转出账户并增加转入账户（负债账户则抵扣欠款）
+            if (type == 2) {
+                if (assetId > 0) {
+                    AssetAccount fromAcc = db.assetAccountDao().getAssetByIdSync(assetId);
+                    if (fromAcc != null) {
+                        double outDelta = amount + Math.max(0.0, t.transferFee);
+                        if (fromAcc.type == 0) fromAcc.amount -= outDelta;
+                        else fromAcc.amount += outDelta;
+                        db.assetAccountDao().update(fromAcc);
+                    }
+                }
+                if (t.targetAssetId > 0 && t.targetAssetId != assetId) {
+                    AssetAccount toAcc = db.assetAccountDao().getAssetByIdSync(t.targetAssetId);
+                    if (toAcc != null) {
+                        if (toAcc.type == 0) toAcc.amount += amount;
+                        else {
+                            toAcc.amount -= amount;
+                            if (toAcc.amount < 0) toAcc.amount = 0;
+                        }
+                        db.assetAccountDao().update(toAcc);
+                    }
+                }
             }
 
             // 1. 同步目标资产(如存在)
@@ -3905,6 +4470,22 @@ public class SelectToSpeakService extends AccessibilityService {
         }
 
         return false;
+    }
+
+    @Override
+    public boolean onUnbind(Intent intent) {
+        if (sInstance == this) {
+            sInstance = null;
+        }
+        return super.onUnbind(intent);
+    }
+
+    @Override
+    public void onDestroy() {
+        if (sInstance == this) {
+            sInstance = null;
+        }
+        super.onDestroy();
     }
 
     @Override public void onInterrupt() {}

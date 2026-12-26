@@ -207,6 +207,8 @@ public class DetailsFragment extends Fragment {
         Float minAmount, maxAmount;
         String category, assetName;
         Integer type;
+        Integer reimburseFilter; // null=全部, 1=仅待报销, 2=已抵扣/已报销
+        String tagFilter; // null/empty=不限, 非空=按 #场景标签 筛选
         Long startTime, endTime; // 添加时间筛选字段
         void clear() {
             minAmount = null;
@@ -214,15 +216,23 @@ public class DetailsFragment extends Fragment {
             category = null;
             assetName = null;
             type = null;
+            reimburseFilter = null;
+            tagFilter = null;
             startTime = null;
             endTime = null;
         }
     }
     private final FilterCriteria currentFilter = new FilterCriteria();
+    private com.example.budgetapp.miuix.details.MiuixDetailsPage miuixDetailsPage;
 
     @Nullable
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container, @Nullable Bundle savedInstanceState) {
+        if (com.example.budgetapp.util.ThemeConfig.isMiuixMode(requireContext())) {
+            viewModel = new ViewModelProvider(requireActivity()).get(FinanceViewModel.class);
+            miuixDetailsPage = new com.example.budgetapp.miuix.details.MiuixDetailsPage(requireActivity(), viewModel);
+            return miuixDetailsPage.getView();
+        }
         View view = inflater.inflate(R.layout.fragment_details, container, false);
 
         tvTopTitle = view.findViewById(R.id.tv_top_title);
@@ -249,12 +259,28 @@ public class DetailsFragment extends Fragment {
         else rgTimeMode.check(R.id.rb_month);
 
         rgTimeMode.setOnCheckedChangeListener((group, checkedId) -> {
-            if (checkedId == R.id.rb_year) currentMode = 0;
-            else if (checkedId == R.id.rb_month) currentMode = 1;
-            else if (checkedId == R.id.rb_week) currentMode = 2;
+            int newMode = currentMode;
+            if (checkedId == R.id.rb_year) newMode = 0;
+            else if (checkedId == R.id.rb_month) newMode = 1;
+            else if (checkedId == R.id.rb_week) newMode = 2;
+            if (newMode == currentMode && pagerAdapter != null) return;
+            currentMode = newMode;
             prefs.edit().putInt(KEY_TIME_MODE, currentMode).apply();
             updateDateRangeDisplay();
-            processAndDisplayData(0);
+            // 与 MiuixSlidingTabRow 胶囊滑块动画错峰，避免第 0 帧掉帧
+            if (pendingModeSwitchRunnable != null && vpDetailsPages != null) {
+                vpDetailsPages.removeCallbacks(pendingModeSwitchRunnable);
+            }
+            pendingModeSwitchRunnable = () -> {
+                pendingModeSwitchRunnable = null;
+                if (!isAdded()) return;
+                processAndDisplayData(0);
+            };
+            if (vpDetailsPages != null) {
+                vpDetailsPages.postDelayed(pendingModeSwitchRunnable, 120L);
+            } else {
+                pendingModeSwitchRunnable.run();
+            }
         });
 
         btnPrev.setOnClickListener(v -> changeDate(-1, -1));
@@ -276,9 +302,9 @@ public class DetailsFragment extends Fragment {
                     LocalDate date = java.time.Instant.ofEpochMilli(t.date).atZone(ZoneId.systemDefault()).toLocalDate();
                     showAddOrEditDialog(t, date);
                 },
-                (pos, list) -> {
+                (pos, model) -> {
                     if (isAdded() && vpDetailsPages != null && vpDetailsPages.getCurrentItem() == pos) {
-                        updateStatisticsSummary(list);
+                        updateStatisticsSummary(model);
                     }
                 }
         );
@@ -303,7 +329,7 @@ public class DetailsFragment extends Fragment {
                 selectedDate = pagerAdapter.getDateForPosition(position);
                 updateDateRangeDisplay();
 
-                List<Transaction> cached = pagerAdapter.getCachedPageData(position);
+                DetailsPeriodPagerAdapter.DetailsPageModel cached = pagerAdapter.getCachedPageModel(position);
                 if (cached != null) {
                     updateStatisticsSummary(cached);
                 }
@@ -449,6 +475,12 @@ public class DetailsFragment extends Fragment {
             this.cachedAssets = assets; // 同时更新cachedAssets供快捷按钮使用
             if (pagerAdapter != null) {
                 pagerAdapter.setAssets(assets);
+            }
+        });
+
+        viewModel.getEffectiveLedgerId().observe(getViewLifecycleOwner(), ledgerId -> {
+            if (pagerAdapter != null && vpDetailsPages != null) {
+                pagerAdapter.invalidateCacheAndReload(vpDetailsPages.getCurrentItem());
             }
         });
 
@@ -844,6 +876,8 @@ public class DetailsFragment extends Fragment {
         spec.assetName = !TextUtils.isEmpty(currentFilter.assetName) ? currentFilter.assetName.trim() : null;
         spec.startTime = currentFilter.startTime;
         spec.endTime = currentFilter.endTime;
+        spec.reimburseFilter = currentFilter.reimburseFilter;
+        spec.tagFilter = currentFilter.tagFilter;
         return spec;
     }
 
@@ -863,10 +897,18 @@ public class DetailsFragment extends Fragment {
                 spec.assetName
         );
         final int targetPos = position;
+        final Integer reimburseFilter = spec.reimburseFilter;
+        final String tagFilter = spec.tagFilter;
         currentFilteredDataLive.observe(getViewLifecycleOwner(), list -> {
             if (list != null && pagerAdapter != null && vpDetailsPages != null && vpDetailsPages.getCurrentItem() == targetPos) {
-                pagerAdapter.onCurrentPageLiveUpdated(targetPos, list);
-                updateStatisticsSummary(list);
+                List<Transaction> effectiveList = DetailsPeriodPagerAdapter.FilterSpec.applyExtraFilters(list, reimburseFilter, tagFilter);
+                pagerAdapter.onCurrentPageLiveUpdated(targetPos, effectiveList);
+                DetailsPeriodPagerAdapter.DetailsPageModel cached = pagerAdapter.getCachedPageModel(targetPos);
+                if (cached != null) {
+                    updateStatisticsSummary(cached);
+                } else {
+                    updateStatisticsSummary(effectiveList);
+                }
             }
         });
     }
@@ -902,11 +944,11 @@ public class DetailsFragment extends Fragment {
                                   currentFilter.minAmount != null || 
                                   currentFilter.maxAmount != null || 
                                   !TextUtils.isEmpty(currentFilter.category) || 
-                                  !TextUtils.isEmpty(currentFilter.assetName);
+                                  !TextUtils.isEmpty(currentFilter.assetName) || currentFilter.reimburseFilter != null || !TextUtils.isEmpty(currentFilter.tagFilter);
         
         if (hasOtherFilters) {
             // 有其他筛选条件时，返回全部时间范围（2000年至今）
-            return new long[]{946656000000L, System.currentTimeMillis()}; // 2000-01-01 00:00:00 到现在
+            return new long[]{946656000000L, 4102444800000L}; // 2000-01-01 ~ 2100-01-01（兼容未来日期账单）
         }
         
         // 没有任何筛选条件，使用原有的年/月/周逻辑
@@ -917,32 +959,24 @@ public class DetailsFragment extends Fragment {
     }
 
     /**
-     * 更新统计信息摘要
+     * 更新统计信息摘要（优先使用后台预聚合模型，主线程 O(1) 渲染）
      */
-    private void updateStatisticsSummary(List<Transaction> transactions) {
-        if (tvStatisticsSummary == null || transactions == null) {
+    private void updateStatisticsSummary(DetailsPeriodPagerAdapter.DetailsPageModel model) {
+        if (tvStatisticsSummary == null || model == null || !isAdded()) {
             return;
         }
+        renderStatisticsSummary(model.billCount, model.totalIncome, model.totalExpense);
+    }
 
-        int count = 0;
-        double totalExpense = 0;
-        double totalIncome = 0;
-
-        for (Transaction t : transactions) {
-            // 排除转账类型（type=2）
-            if (t.type == 2 || "资产互转".equals(t.category)) {
-                continue;
-            }
-            
-            count++; // 只计算非转账账单
-            
-            if (t.type == 0) { // 支出
-                totalExpense += t.amount;
-            } else if (t.type == 1) { // 收入
-                totalIncome += t.amount;
-            }
+    private void updateStatisticsSummary(List<Transaction> transactions) {
+        if (tvStatisticsSummary == null || transactions == null || !isAdded()) {
+            return;
         }
+        DetailsPeriodPagerAdapter.DetailsPageModel model = DetailsPeriodPagerAdapter.DetailsPageModel.from(transactions);
+        renderStatisticsSummary(model.billCount, model.totalIncome, model.totalExpense);
+    }
 
+    private void renderStatisticsSummary(int count, double totalIncome, double totalExpense) {
         double balance = totalIncome - totalExpense;
 
         // 使用 SpannableStringBuilder 实现不同颜色
@@ -1593,6 +1627,52 @@ public class DetailsFragment extends Fragment {
     }
 
     private void showFilterDialog() {
+        if (com.example.budgetapp.util.ThemeConfig.isMiuixMode(requireContext())) {
+            com.example.budgetapp.miuix.MiuixModuleDialogsHelper.showDetailsFilterSheet(
+                    requireContext(),
+                    currentFilter.type,
+                    currentFilter.minAmount,
+                    currentFilter.maxAmount,
+                    currentFilter.category,
+                    currentFilter.assetName,
+                    currentFilter.startTime,
+                    currentFilter.endTime,
+                    currentFilter.reimburseFilter,
+                    currentFilter.tagFilter,
+                    new com.example.budgetapp.miuix.MiuixModuleDialogsHelper.DetailsFilterCallback() {
+                        @Override
+                        public void onApply(
+                                Integer type,
+                                Float minAmount,
+                                Float maxAmount,
+                                String category,
+                                String assetName,
+                                Long startTime,
+                                Long endTime,
+                                Integer reimburseFilter,
+                                String tagFilter
+                        ) {
+                            currentFilter.type = type;
+                            currentFilter.minAmount = minAmount;
+                            currentFilter.maxAmount = maxAmount;
+                            currentFilter.category = category;
+                            currentFilter.assetName = assetName;
+                            currentFilter.startTime = startTime;
+                            currentFilter.endTime = endTime;
+                            currentFilter.reimburseFilter = reimburseFilter;
+                            currentFilter.tagFilter = tagFilter;
+                            processAndDisplayData(0);
+                        }
+
+                        @Override
+                        public void onReset() {
+                            currentFilter.clear();
+                            processAndDisplayData(0);
+                        }
+                    }
+            );
+            return;
+        }
         View v = LayoutInflater.from(requireContext()).inflate(R.layout.dialog_details_filter, null);
         com.example.budgetapp.miuix.MiuixViewStyler.applyToViewTree(requireContext(), v);
         AlertDialog dialog = new AlertDialog.Builder(getContext()).setView(v).create();
@@ -1810,8 +1890,20 @@ public class DetailsFragment extends Fragment {
     }
 
     @Override
+    public void onHiddenChanged(boolean hidden) {
+        super.onHiddenChanged(hidden);
+        if (!hidden && miuixDetailsPage != null) {
+            miuixDetailsPage.refresh();
+        }
+    }
+
+    @Override
     public void onResume() {
         super.onResume();
+        if (miuixDetailsPage != null) {
+            miuixDetailsPage.refresh();
+            return;
+        }
         SharedPreferences prefs = requireContext().getSharedPreferences("app_prefs", Context.MODE_PRIVATE);
         boolean isCustomBg = prefs.getInt("theme_mode", -1) == 3;
         updateFragmentTransparency(isCustomBg);
@@ -1825,8 +1917,15 @@ public class DetailsFragment extends Fragment {
         }
     }
 
+    private Runnable pendingModeSwitchRunnable;
+
     @Override
     public void onDestroyView() {
+        miuixDetailsPage = null;
+        if (pendingModeSwitchRunnable != null && vpDetailsPages != null) {
+            vpDetailsPages.removeCallbacks(pendingModeSwitchRunnable);
+            pendingModeSwitchRunnable = null;
+        }
         if (pagerAdapter != null) {
             pagerAdapter.shutdown();
         }
@@ -2177,22 +2276,21 @@ public class DetailsFragment extends Fragment {
         dialog.show();
     }
 
+    private androidx.lifecycle.LiveData<List<Transaction>> detailDialogDayLive;
+
     /**
-     * 更新单日详情对话框数据（完全照搬自RecordFragment）
+     * 更新单日详情对话框数据（按单日区间查询，并在切换/重开时移除旧监听防止观察者累积泄漏）
      */
     private void updateDetailDialogData(LocalDate date) {
-        if (currentDetailAdapter == null) return;
-        
-        // 从ViewModel获取所有交易记录
-        viewModel.getAllTransactions().observe(getViewLifecycleOwner(), allTransactions -> {
-            List<Transaction> dayList = new ArrayList<>();
-            if (allTransactions != null) {
-                long start = date.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
-                long end = date.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
-                dayList = allTransactions.stream()
-                        .filter(t -> t.date >= start && t.date < end)
-                        .collect(Collectors.toList());
-            }
+        if (currentDetailAdapter == null || viewModel == null || !isAdded()) return;
+        if (detailDialogDayLive != null) {
+            detailDialogDayLive.removeObservers(getViewLifecycleOwner());
+        }
+        long dayStartMs = date.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        long dayEndExclusiveMs = date.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        detailDialogDayLive = viewModel.getFilteredTransactions(dayStartMs, dayEndExclusiveMs - 1L, null, null, null, null, null);
+        detailDialogDayLive.observe(getViewLifecycleOwner(), rangeList -> {
+            List<Transaction> dayList = rangeList != null ? new ArrayList<>(rangeList) : new ArrayList<>();
 
             // 添加自动续费预览
             List<com.example.budgetapp.database.RenewalItem> renewals = assistantConfig.getRenewalList();
@@ -2229,7 +2327,7 @@ public class DetailsFragment extends Fragment {
                     if (t.type == 1) {
                         dayIncome += t.amount;
                     } else if (t.type == 0) {
-                        dayExpense += t.amount;
+                        dayExpense += t.getEffectiveAmount();
                     }
                 }
 

@@ -13,6 +13,17 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
 
+val aaSyncLocalProps = Properties().apply {
+    val f = rootProject.file("aa_sync.local.properties")
+    if (f.exists()) {
+        f.inputStream().use { load(it) }
+    }
+}
+val defaultAaSyncHost = (aaSyncLocalProps.getProperty("AA_SYNC_HOST") ?: "")
+    .trim()
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+
 android {
     namespace = "com.example.budgetapp"
     compileSdk = 36
@@ -21,14 +32,21 @@ android {
         applicationId = "com.bugets.tally"
         minSdk = 26
         targetSdk = 36
-        versionCode = 115
-        versionName = "3.9.4"
+        versionCode = 119
+        versionName = "3.9.8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // ONNX Runtime 只保留真机常用 ABI，去掉 x86 可省约 15MB
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        buildConfigField("String", "DEFAULT_AA_SYNC_HOST", "\"$defaultAaSyncHost\"")
+    }
+
+    // 按 ABI 分包输出 arm64-v8a / armeabi-v7a 独立 APK，单包立省约 18MB
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
         }
     }
 
@@ -67,7 +85,8 @@ android {
             } else {
                 signingConfigs.getByName("debug")
             }
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -75,9 +94,16 @@ android {
         }
     }
 
+    // 跳过 Release 打包时的全量 Lint 静态检查，大幅缩短正式包构建耗时
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
+
     buildFeatures {
         viewBinding = true
         compose = true
+        buildConfig = true
     }
 
     compileOptions {
@@ -92,13 +118,15 @@ android {
     }
 }
 
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_stability.conf"))
+}
+
 dependencies {
     // Shizuku 核心依赖
     val shizukuVersion = "13.1.5"
     implementation("dev.rikka.shizuku:api:$shizukuVersion")
     implementation("dev.rikka.shizuku:provider:$shizukuVersion")
-
-    implementation("androidx.work:work-runtime:2.8.1")
 
     // WorkManager (用于定期静默保活自愈检测)
     implementation("androidx.work:work-runtime:2.9.0")
@@ -136,7 +164,10 @@ dependencies {
 
     implementation("androidx.documentfile:documentfile:1.0.1")
 
-    implementation("org.apache.poi:poi-ooxml:5.2.3")
+    // 轻量 .xls 解析器 (~700 KB)；.xlsx 由项目内 SimpleExcelReader 零依赖解析
+    implementation("net.sourceforge.jexcelapi:jxl:2.6.12") {
+        exclude(group = "log4j", module = "log4j")
+    }
 
     implementation("androidx.biometric:biometric:1.1.0")
 
@@ -157,8 +188,12 @@ dependencies {
     // 11. Jetpack Compose & Miuix UI
     implementation(libs.activity.compose)
     implementation("androidx.compose.runtime:runtime-livedata:1.7.8")
-    implementation("androidx.compose.material:material-icons-extended:1.7.8")
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     implementation(libs.miuix)
     implementation(libs.miuix.icons)
     implementation("dev.chrisbanes.haze:haze:1.5.2")
+
+    // 12. AA 多人同步（HTTP / WebSocket 与二维码生成/相册解码）
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.google.zxing:core:3.5.3")
 }

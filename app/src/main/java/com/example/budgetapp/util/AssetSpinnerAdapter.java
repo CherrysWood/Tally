@@ -49,15 +49,8 @@ public class AssetSpinnerAdapter extends ArrayAdapter<AssetAccount> {
      * 在 setAdapter 之后调用此方法。
      */
     public static void limitDropDownHeight(Spinner spinner) {
-        int maxHeightPx = (int) (MAX_DROPDOWN_HEIGHT_DP * spinner.getContext().getResources().getDisplayMetrics().density);
-
-        spinner.setOnTouchListener((v, event) -> {
-            if (event.getAction() == android.view.MotionEvent.ACTION_UP) {
-                showCustomDropdown(spinner, maxHeightPx);
-                return true;
-            }
-            return true;
-        });
+        if (spinner == null) return;
+        com.example.budgetapp.miuix.MiuixDropdownPopupHelper.attach(spinner);
     }
 
     private static void showCustomDropdown(Spinner spinner, int maxHeightPx) {
@@ -75,16 +68,24 @@ public class AssetSpinnerAdapter extends ArrayAdapter<AssetAccount> {
         }
 
         popupWindow.setModal(true);
-        popupWindow.setBackgroundDrawable(ContextCompat.getDrawable(spinner.getContext(), R.drawable.bg_input_field));
+        android.graphics.drawable.Drawable miuixBg =
+                com.example.budgetapp.miuix.MiuixViewStyler.createDropdownPopupBackground(spinner.getContext());
+        if (miuixBg != null) {
+            popupWindow.setBackgroundDrawable(miuixBg);
+        } else {
+            popupWindow.setBackgroundDrawable(ContextCompat.getDrawable(spinner.getContext(), R.drawable.bg_input_field));
+        }
         popupWindow.setOnItemClickListener((parent, view, position, id) -> {
             spinner.setSelection(position);
             popupWindow.dismiss();
         });
         popupWindow.show();
 
-        // 隐藏滚动条
+        // 隐藏滚动条并移除默认分割线，与 Miuix 下拉菜单风格统一
         if (popupWindow.getListView() != null) {
             popupWindow.getListView().setVerticalScrollBarEnabled(false);
+            popupWindow.getListView().setDivider(null);
+            popupWindow.getListView().setDividerHeight(0);
         }
     }
 
@@ -166,7 +167,7 @@ public class AssetSpinnerAdapter extends ArrayAdapter<AssetAccount> {
             }
         } else {
             try {
-                tv.setTextColor(ContextCompat.getColor(context, R.color.text_primary));
+                tv.setTextColor(com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(context, R.color.text_primary));
             } catch (Exception e) {
                 tv.setTextColor(Color.BLACK);
             }

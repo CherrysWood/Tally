@@ -23,9 +23,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.MutableState
@@ -60,12 +62,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.geometry.Offset
@@ -79,7 +84,11 @@ import androidx.compose.ui.unit.Velocity
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.utils.overScrollVertical
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -87,6 +96,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.ColorUtils
@@ -114,6 +124,12 @@ import androidx.compose.ui.text.TextStyle
 import top.yukonga.miuix.kmp.basic.SmallTitle as MiuixBaseSmallTitle
 import top.yukonga.miuix.kmp.basic.TextButton as MiuixBaseTextButton
 import top.yukonga.miuix.kmp.basic.TextField as MiuixBaseTextField
+import top.yukonga.miuix.kmp.extra.BottomSheetDefaults as MiuixBottomSheetDefaults
+import top.yukonga.miuix.kmp.extra.DialogDefaults as MiuixDialogDefaults
+import top.yukonga.miuix.kmp.extra.SuperBottomSheet as MiuixSuperBottomSheet
+import top.yukonga.miuix.kmp.extra.SuperDialog as MiuixSuperDialog
+import top.yukonga.miuix.kmp.extra.WindowBottomSheet as MiuixNativeWindowBottomSheet
+import top.yukonga.miuix.kmp.extra.WindowDialog as MiuixNativeWindowDialog
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.ChevronBackward
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -121,40 +137,29 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 private val LocalMiuixTopBarBlurProgress = compositionLocalOf { 0f }
 private val LocalMiuixTopBarIsDark = compositionLocalOf { false }
 
-private class MiuixDialogEntry(
-    val id: Int,
-    title: String?,
-    summary: String?,
-    onDismissRequest: (() -> Unit)?,
-    content: @Composable () -> Unit
-) {
-    var title by mutableStateOf(title)
-    var summary by mutableStateOf(summary)
-    var onDismissRequest by mutableStateOf(onDismissRequest)
-    var content by mutableStateOf(content)
-}
-
 private class MiuixDialogHostState {
     private var nextId = 1
-    val entries = mutableStateListOf<MiuixDialogEntry>()
+    val activeIds = mutableStateListOf<Int>()
 
     fun allocateId(): Int = nextId++
 
-    fun upsert(entry: MiuixDialogEntry) {
-        val idx = entries.indexOfFirst { it.id == entry.id }
-        if (idx >= 0) {
-            entries[idx] = entry
+    fun setVisible(id: Int, visible: Boolean) {
+        if (visible) {
+            if (id !in activeIds) activeIds.add(id)
         } else {
-            entries.add(entry)
+            activeIds.remove(id)
         }
-    }
-
-    fun remove(id: Int) {
-        entries.removeAll { it.id == id }
     }
 }
 
 private val LocalMiuixDialogHost = compositionLocalOf<MiuixDialogHostState?> { null }
+
+internal class MiuixPageCoordsHolder {
+    var coords: LayoutCoordinates? = null
+}
+
+private val LocalMiuixWallpaperPageCoords = compositionLocalOf<MiuixPageCoordsHolder?> { null }
+internal val LocalMiuixGlassRefreshTick = compositionLocalOf<androidx.compose.runtime.State<Int>?> { null }
 
 /**
  * Reusable real-time 120fps GPU frosted glass Modifier for any Compose component
@@ -191,31 +196,102 @@ fun Modifier.miuixLiveGlass(
             RenderNode("miuix_live_glass_mod")
         } else null
     }
-    var screenX by remember { mutableFloatStateOf(0f) }
-    var screenY by remember { mutableFloatStateOf(0f) }
+    val pageCoordsHolder = LocalMiuixWallpaperPageCoords.current
+    val externalRefreshState = LocalMiuixGlassRefreshTick.current
+    val myCoordsHolder = remember { MiuixPageCoordsHolder() }
+    var positionTick by remember { mutableIntStateOf(0) }
+    var lastPosX by remember { mutableFloatStateOf(Float.NaN) }
+    var lastPosY by remember { mutableFloatStateOf(Float.NaN) }
 
     this
         .onGloballyPositioned { coords ->
-            val pos = coords.positionOnScreen()
-            screenX = pos.x
-            screenY = pos.y
+            myCoordsHolder.coords = coords
+            val pageCoords = pageCoordsHolder?.coords?.takeIf { it.isAttached }
+            val pos = if (pageCoords != null &&
+                pageCoords.findRootCoordinates() === coords.findRootCoordinates()
+            ) {
+                pageCoords.localPositionOf(coords, Offset.Zero)
+            } else {
+                coords.positionInWindow()
+            }
+            val dx = kotlin.math.abs(pos.x - lastPosX)
+            val dy = kotlin.math.abs(pos.y - lastPosY)
+            if (lastPosX.isNaN() || dx >= 0.5f || dy >= 0.5f) {
+                lastPosX = pos.x
+                lastPosY = pos.y
+                positionTick++
+            }
         }
         .drawBehind {
+            // 读取 positionTick 仅订阅 Draw 阶段（零重组），确保 LazyColumn 上下滑动及新项入屏时立即重绘模糊采样区域
+            @Suppress("UNUSED_VARIABLE")
+            val tick = positionTick
+            @Suppress("UNUSED_VARIABLE")
+            val extTick = externalRefreshState?.value ?: 0
+            val myCoords = myCoordsHolder.coords?.takeIf { it.isAttached } ?: return@drawBehind
+            if (size.width <= 0.5f || size.height <= 0.5f) return@drawBehind
+            val pageCoords = pageCoordsHolder?.coords?.takeIf { it.isAttached }
             val rPx = if (isCircle) size.minDimension * 0.5f else fixedRadiusPx
-            MiuixWallpaperGlass.drawLiveGlassOnCanvas(
-                canvas = drawContext.canvas.nativeCanvas,
-                hostView = hostView,
-                renderNode = renderNode,
-                widthPx = size.width,
-                heightPx = size.height,
-                screenX = screenX,
-                screenY = screenY,
-                radiusPx = rPx,
-                tintColor = resolvedTint,
-                borderColor = resolvedBorderTop,
-                blurRadiusDp = MiuixWallpaperGlass.NAV_GLASS_BLUR_DP,
-                borderBottomColor = resolvedBorderBottom
-            )
+
+            if (pageCoords != null && pageCoords.findRootCoordinates() === myCoords.findRootCoordinates()) {
+                val localPos = pageCoords.localPositionOf(myCoords, Offset.Zero)
+                val hostW = pageCoords.size.width.toFloat()
+                val hostH = pageCoords.size.height.toFloat()
+                // 离屏卡片跳过 RenderNode 录制，降低横滑预加载页与滚出屏幕项的 GPU 模糊开销
+                if (hostW > 0f && hostH > 0f &&
+                    (localPos.x + size.width <= 0f || localPos.x >= hostW ||
+                        localPos.y + size.height <= 0f || localPos.y >= hostH)
+                ) {
+                    return@drawBehind
+                }
+                MiuixWallpaperGlass.drawLiveGlassOnCanvas(
+                    canvas = drawContext.canvas.nativeCanvas,
+                    hostView = hostView,
+                    renderNode = renderNode,
+                    widthPx = size.width,
+                    heightPx = size.height,
+                    screenX = localPos.x,
+                    screenY = localPos.y,
+                    radiusPx = rPx,
+                    tintColor = resolvedTint,
+                    borderColor = resolvedBorderTop,
+                    blurRadiusDp = MiuixWallpaperGlass.NAV_GLASS_BLUR_DP,
+                    borderBottomColor = resolvedBorderBottom,
+                    inWindowX = localPos.x,
+                    inWindowY = localPos.y,
+                    relativeToHost = true,
+                    hostWidthPx = pageCoords.size.width,
+                    hostHeightPx = pageCoords.size.height
+                )
+            } else {
+                val winPos = myCoords.positionInWindow()
+                val rootW = hostView.rootView.width.toFloat()
+                val rootH = hostView.rootView.height.toFloat()
+                if (rootW > 0f && rootH > 0f &&
+                    (winPos.x + size.width <= 0f || winPos.x >= rootW ||
+                        winPos.y + size.height <= 0f || winPos.y >= rootH)
+                ) {
+                    return@drawBehind
+                }
+                val scrPos = myCoords.positionOnScreen()
+                MiuixWallpaperGlass.drawLiveGlassOnCanvas(
+                    canvas = drawContext.canvas.nativeCanvas,
+                    hostView = hostView,
+                    renderNode = renderNode,
+                    widthPx = size.width,
+                    heightPx = size.height,
+                    screenX = scrPos.x,
+                    screenY = scrPos.y,
+                    radiusPx = rPx,
+                    tintColor = resolvedTint,
+                    borderColor = resolvedBorderTop,
+                    blurRadiusDp = MiuixWallpaperGlass.NAV_GLASS_BLUR_DP,
+                    borderBottomColor = resolvedBorderBottom,
+                    inWindowX = winPos.x,
+                    inWindowY = winPos.y,
+                    relativeToHost = false
+                )
+            }
         }
 }
 
@@ -254,8 +330,17 @@ fun TextButton(
     }
     val isDark = ThemeConfig.isMiuixEffectiveDark(context)
     val isPrimary = colors.color == MiuixTheme.colorScheme.primary
-    val baseColor = if (isPrimary) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer
-    val alphaInt = if (isPrimary) 204 else if (isDark) 128 else 152
+    val isErrorContainer = colors.color == MiuixTheme.colorScheme.errorContainer
+    val baseColor = when {
+        isPrimary -> MiuixTheme.colorScheme.primary
+        isErrorContainer -> MiuixTheme.colorScheme.errorContainer
+        else -> MiuixTheme.colorScheme.secondaryContainer
+    }
+    val alphaInt = when {
+        isPrimary -> 204
+        isErrorContainer -> if (isDark) 176 else 188
+        else -> if (isDark) 128 else 152
+    }
     val borderCol = if (isPrimary) {
         Color.White.copy(alpha = if (isDark) 0.28f else 0.65f)
     } else null
@@ -308,6 +393,10 @@ fun TextField(
 ) {
     val context = LocalContext.current
     val isCustomBg = remember(context) { ThemeConfig.isMiuixCustomBgActive(context) }
+    val isDark = ThemeConfig.isMiuixEffectiveDark(context)
+    val resolvedTextStyle = MiuixTheme.textStyles.main.copy(
+        color = if (isDark) Color.White else MiuixTheme.colorScheme.onSurface
+    )
     if (!isCustomBg) {
         MiuixBaseTextField(
             value = value,
@@ -316,6 +405,7 @@ fun TextField(
             enabled = enabled,
             readOnly = readOnly,
             label = label,
+            textStyle = resolvedTextStyle,
             singleLine = singleLine,
             maxLines = maxLines,
             minLines = minLines,
@@ -326,7 +416,6 @@ fun TextField(
         )
         return
     }
-    val isDark = ThemeConfig.isMiuixEffectiveDark(context)
     MiuixBaseTextField(
         value = value,
         onValueChange = onValueChange,
@@ -339,6 +428,7 @@ fun TextField(
         enabled = enabled,
         readOnly = readOnly,
         label = label,
+        textStyle = resolvedTextStyle,
         backgroundColor = Color.Transparent,
         singleLine = singleLine,
         maxLines = maxLines,
@@ -441,9 +531,11 @@ fun MiuixTopBarCircleButton(
     onLongClick: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val hostView = LocalView.current
     val isCustomBg = remember(context) { ThemeConfig.isMiuixCustomBgActive(context) }
     val progress = LocalMiuixTopBarBlurProgress.current
     val isDark = LocalMiuixTopBarIsDark.current || ThemeConfig.isMiuixEffectiveDark(context)
+    val interactionSource = remember { MutableInteractionSource() }
     val icon: @Composable () -> Unit = {
         Icon(
             imageVector = imageVector,
@@ -452,20 +544,29 @@ fun MiuixTopBarCircleButton(
             modifier = Modifier.size(MiuixTopBarActionIconSize)
         )
     }
+    val wrappedOnClick: () -> Unit = {
+        com.example.budgetapp.util.HapticUtils.tick(hostView, com.example.budgetapp.util.HapticUtils.Scope.BUTTON_ACTION)
+        onClick()
+    }
     val button: @Composable () -> Unit = {
-        if (onLongClick == null) {
-            IconButton(onClick = onClick, modifier = Modifier.size(MiuixTopBarActionSize), content = icon)
-        } else {
-            Box(
-                Modifier.size(MiuixTopBarActionSize).combinedClickable(
+        Box(
+            Modifier
+                .size(MiuixTopBarActionSize)
+                .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = null,
                     role = Role.Button,
-                    onClick = onClick,
+                    onClick = wrappedOnClick,
                     onLongClickLabel = onLongClickLabel,
-                    onLongClick = onLongClick
+                    onLongClick = if (onLongClick != null) {
+                        {
+                            com.example.budgetapp.util.HapticUtils.longPress(hostView)
+                            onLongClick()
+                        }
+                    } else null
                 ),
-                contentAlignment = Alignment.Center
-            ) { icon() }
-        }
+            contentAlignment = Alignment.Center
+        ) { icon() }
     }
 
     if (isCustomBg) {
@@ -522,6 +623,8 @@ fun MiuixAdaptiveScaffold(
     listState: LazyListState = rememberLazyListState(),
     actions: @Composable RowScope.() -> Unit = {},
     floatingActionButton: @Composable () -> Unit = {},
+    customBackdrop: (@Composable (Float) -> Unit)? = null,
+    hideExpandedLargeTitle: Boolean = false,
     content: @Composable (PaddingValues, LazyListState) -> Unit
 ) {
     val context = LocalContext.current
@@ -529,34 +632,20 @@ fun MiuixAdaptiveScaffold(
     val useGradientBlur = resolvedTopBarStyle == ThemeConfig.MIUIX_TOPBAR_GRADIENT_BLUR
     val isCustomBg = remember(context, colorMode) { ThemeConfig.isMiuixCustomBgActive(context) }
     val scrollBehavior = MiuixScrollBehavior(rememberTopAppBarState())
-    val coroutineScope = rememberCoroutineScope()
-    var elasticOverScrollY by remember { mutableFloatStateOf(0f) }
-    var elasticJob by remember { mutableStateOf<Job?>(null) }
 
+    // 使用无过冲临界阻尼（DampingRatioNoBouncy），防止标题收起/展开停稳时出现多余回弹
     val settleCollapse: suspend (Float) -> Unit = { target ->
         val start = scrollBehavior.state.heightOffset
         if (kotlin.math.abs(start - target) > 0.5f) {
             animate(
                 initialValue = start,
                 targetValue = target,
-                animationSpec = spring(dampingRatio = 0.86f, stiffness = 300f)
+                animationSpec = spring(
+                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                    stiffness = 420f
+                )
             ) { value, _ ->
                 scrollBehavior.state.heightOffset = value
-            }
-        }
-    }
-
-    val releaseElastic: () -> Unit = {
-        if (kotlin.math.abs(elasticOverScrollY) > 0.5f) {
-            elasticJob?.cancel()
-            elasticJob = coroutineScope.launch {
-                animate(
-                    initialValue = elasticOverScrollY,
-                    targetValue = 0f,
-                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 320f)
-                ) { value, _ ->
-                    elasticOverScrollY = value
-                }
             }
         }
     }
@@ -568,14 +657,14 @@ fun MiuixAdaptiveScaffold(
                 val limit = scrollBehavior.state.heightOffsetLimit
                 if (limit >= 0f || dy == 0f) return Offset.Zero
                 val current = scrollBehavior.state.heightOffset
-                // Swiping UP: collapse large title first regardless of content height
+                // 上划（含自然惯性）：先顺滑收起大标题，剩余位移/惯性无缝交给列表继续滚动
                 if (dy < 0f && current > limit) {
                     val newOffset = (current + dy).coerceIn(limit, 0f)
                     val consumedY = newOffset - current
                     scrollBehavior.state.heightOffset = newOffset
                     return Offset(0f, consumedY)
                 }
-                // Swiping DOWN at top of list: expand large title
+                // 列表已在顶部时下划（含自然惯性）：直接顺滑展开大标题
                 if (dy > 0f && current < 0f &&
                     listState.firstVisibleItemIndex == 0 &&
                     listState.firstVisibleItemScrollOffset == 0
@@ -597,7 +686,7 @@ fun MiuixAdaptiveScaffold(
                 val limit = scrollBehavior.state.heightOffsetLimit
                 if (limit >= 0f || dy <= 0f) return Offset.Zero
                 val current = scrollBehavior.state.heightOffset
-                // Leftover downward scroll after LazyColumn hits top: seamlessly expand large title in one swipe
+                // 列表滑回顶部后的剩余下拉位移/惯性：一气呵成展开大标题
                 if (current < 0f) {
                     val newOffset = (current + dy).coerceIn(limit, 0f)
                     val consumedY = newOffset - current
@@ -607,37 +696,16 @@ fun MiuixAdaptiveScaffold(
                 return Offset.Zero
             }
 
+            // 不在 onPreFling 中阻塞列表的自然惯性滑动，让 LazyColumn 原生减速曲线全程驱动 onPreScroll/onPostScroll
+            override suspend fun onPreFling(available: Velocity): Velocity = Velocity.Zero
+
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                 val limit = scrollBehavior.state.heightOffsetLimit
                 if (limit >= 0f) return Velocity.Zero
                 val current = scrollBehavior.state.heightOffset
-                if (available.y > 80f && current < 0f) {
-                    settleCollapse(0f)
-                } else if (current < 0f && current > limit) {
-                    val target = if (scrollBehavior.state.collapsedFraction >= 0.35f) limit else 0f
-                    settleCollapse(target)
-                }
-                return Velocity.Zero
-            }
-
-            override suspend fun onPreFling(available: Velocity): Velocity {
-                val limit = scrollBehavior.state.heightOffsetLimit
-                if (limit >= 0f) return Velocity.Zero
-                val current = scrollBehavior.state.heightOffset
-                val vy = available.y
-                if (vy < -100f && current > limit) {
-                    settleCollapse(limit)
-                    return Velocity.Zero
-                }
-                if (vy > 100f && current < 0f &&
-                    listState.firstVisibleItemIndex == 0 &&
-                    listState.firstVisibleItemScrollOffset == 0
-                ) {
-                    settleCollapse(0f)
-                    return Velocity.Zero
-                }
+                // 仅当自然惯性完全停稳且标题停在半折叠状态时，做一次无回弹的轻柔归位
                 if (current < 0f && current > limit) {
-                    val target = if (scrollBehavior.state.collapsedFraction >= 0.35f) limit else 0f
+                    val target = if (scrollBehavior.state.collapsedFraction >= 0.45f) limit else 0f
                     settleCollapse(target)
                 }
                 return Velocity.Zero
@@ -670,8 +738,9 @@ fun MiuixAdaptiveScaffold(
         MiuixTheme(colors = effectiveScheme) {
             val hazeState = remember { HazeState() }
             val dialogHost = remember { MiuixDialogHostState() }
-            val hazeStyle = remember(bgColor, isCustomBg, isDark, scrollProgress) {
-                val tintAlpha = if (isCustomBg) {
+            val pageCoordsHolder = remember { MiuixPageCoordsHolder() }
+            val hazeStyle = remember(bgColor, isCustomBg, isDark, scrollProgress, customBackdrop != null) {
+                val tintAlpha = if (isCustomBg || customBackdrop != null) {
                     (if (isDark) 0.30f else 0.36f) * scrollProgress
                 } else {
                     0.67f * scrollProgress
@@ -682,14 +751,27 @@ fun MiuixAdaptiveScaffold(
                 )
             }
 
-            Box(modifier = Modifier.fillMaxSize()) {
+            val scaffoldHostView = LocalView.current
+            DisposableEffect(scaffoldHostView) {
+                CardSourceBounds.markHazeHost(scaffoldHostView)
+                onDispose { }
+            }
+
+            CompositionLocalProvider(LocalMiuixWallpaperPageCoords provides pageCoordsHolder) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { pageCoordsHolder.coords = it }
+            ) {
                 // Full-screen background + scrollable content wrapped as Haze source
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .hazeSource(state = hazeState)
                 ) {
-                    if (isCustomBg) {
+                    if (customBackdrop != null) {
+                        customBackdrop(scrollProgress)
+                    } else if (isCustomBg) {
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
                             factory = { ctx ->
@@ -727,86 +809,11 @@ fun MiuixAdaptiveScaffold(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .overScrollVertical()
                                 .nestedScroll(titleCollapseConnection)
-                                .pointerInput(scrollBehavior, listState) {
-                                    val velocityTracker = VelocityTracker()
-                                    var dragDelta = 0f
-                                    detectVerticalDragGestures(
-                                        onDragStart = {
-                                            elasticJob?.cancel()
-                                            velocityTracker.resetTracking()
-                                            dragDelta = 0f
-                                        },
-                                        onDragCancel = {
-                                            releaseElastic()
-                                            dragDelta = 0f
-                                        },
-                                        onDragEnd = {
-                                            val vy = velocityTracker.calculateVelocity().y
-                                            val limit = scrollBehavior.state.heightOffsetLimit
-                                            if (limit < 0f) {
-                                                val target = when {
-                                                    vy < -180f || dragDelta < -22f -> limit
-                                                    (vy > 180f || dragDelta > 22f) &&
-                                                        listState.firstVisibleItemIndex == 0 &&
-                                                        listState.firstVisibleItemScrollOffset == 0 -> 0f
-                                                    scrollBehavior.state.collapsedFraction >= 0.35f -> limit
-                                                    else -> 0f
-                                                }
-                                                coroutineScope.launch { settleCollapse(target) }
-                                            }
-                                            releaseElastic()
-                                            dragDelta = 0f
-                                        },
-                                        onVerticalDrag = { change, dragAmount ->
-                                            velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                            val limit = scrollBehavior.state.heightOffsetLimit
-                                            if (limit >= 0f) return@detectVerticalDragGestures
-                                            dragDelta += dragAmount
-                                            val current = scrollBehavior.state.heightOffset
-                                            var remaining = dragAmount
-                                            if (remaining < 0f && current > limit) {
-                                                val next = (current + remaining).coerceIn(limit, 0f)
-                                                remaining -= (next - current)
-                                                scrollBehavior.state.heightOffset = next
-                                            } else if (remaining > 0f && current < 0f &&
-                                                listState.firstVisibleItemIndex == 0 &&
-                                                listState.firstVisibleItemScrollOffset == 0
-                                            ) {
-                                                val next = (current + remaining).coerceIn(limit, 0f)
-                                                remaining -= (next - current)
-                                                scrollBehavior.state.heightOffset = next
-                                            }
-                                            // Soft HyperOS elastic cushion when pulling past title bounds on short pages
-                                            if (kotlin.math.abs(remaining) > 0.1f) {
-                                                val damping = 1f / (1f + kotlin.math.abs(elasticOverScrollY) / 180f)
-                                                elasticOverScrollY = (elasticOverScrollY + remaining * 0.34f * damping)
-                                                    .coerceIn(-110f, 110f)
-                                            }
-                                        }
-                                    )
-                                }
-                                .graphicsLayer {
-                                    translationY = elasticOverScrollY
-                                }
                         ) {
                             CompositionLocalProvider(LocalMiuixDialogHost provides dialogHost) {
                                 content(innerPadding, listState)
                             }
-                        }
-
-                        // In-window WindowDialog overlay rendered inside Scaffold so MiuixPopupHost
-                        // (SuperDropdown menus) always stacks ABOVE dialogs instead of behind them.
-                        dialogHost.entries.forEach { entry ->
-                            MiuixDialogOverlayContent(
-                                title = entry.title,
-                                summary = entry.summary,
-                                isCustomBg = isCustomBg,
-                                isDark = isDark,
-                                onDismissRequest = entry.onDismissRequest,
-                                content = entry.content
-                            )
                         }
                     }
                 }
@@ -816,7 +823,12 @@ fun MiuixAdaptiveScaffold(
                     LocalMiuixTopBarBlurProgress provides scrollProgress,
                     LocalMiuixTopBarIsDark provides isDark
                 ) {
-                    val hasActiveDialog = dialogHost.entries.isNotEmpty()
+                    val hasActiveDialog = dialogHost.activeIds.isNotEmpty()
+                    val topBarDialogAlpha by animateFloatAsState(
+                        targetValue = if (hasActiveDialog) 0.42f else 1f,
+                        animationSpec = tween(durationMillis = 250),
+                        label = "miuixTopBarDialogAlpha"
+                    )
                     val topBarModifier = (if (useGradientBlur) {
                         Modifier
                             .fillMaxWidth()
@@ -850,42 +862,111 @@ fun MiuixAdaptiveScaffold(
                             .fillMaxWidth()
                             .align(Alignment.TopCenter)
                             .background(bgColor)
-                    }).alpha(if (hasActiveDialog) 0.42f else 1f)
+                    }).alpha(topBarDialogAlpha)
 
-                    val topBarScheme = if (isCustomBg) {
-                        val useLightBare = MiuixWallpaperGlass.shouldUseLightBareText(context)
-                        val bareOnSurface = if (useLightBare) Color(0xF8FFFFFF) else Color(0xEB111111)
-                        MiuixTheme.colorScheme.copy(onSurface = bareOnSurface)
+                    val bareTitleColor = if (isCustomBg) {
+                        miuixBareWallpaperTextColor(isSecondary = false)
                     } else {
-                        MiuixTheme.colorScheme
+                        MiuixTheme.colorScheme.onSurface
                     }
-                    MiuixTheme(colors = topBarScheme) {
+                    val bareTitleShadow = if (isCustomBg) miuixBareWallpaperShadow() else null
+                    val baseColors = MiuixTheme.colorScheme
+                    val baseTextStyles = MiuixTheme.textStyles
+                    val topBarTextStyles = remember(baseTextStyles, bareTitleShadow) {
+                        if (bareTitleShadow != null) {
+                            baseTextStyles.copy(main = baseTextStyles.main.copy(shadow = bareTitleShadow))
+                        } else {
+                            baseTextStyles
+                        }
+                    }
+                    MiuixTheme(colors = baseColors, textStyles = topBarTextStyles) {
                         TopAppBar(
                             title = title,
+                            titleColor = bareTitleColor,
+                            largeTitleColor = if (hideExpandedLargeTitle) Color.Transparent else bareTitleColor,
                             color = Color.Transparent,
                             scrollBehavior = scrollBehavior,
                             modifier = topBarModifier,
                             navigationIcon = {
-                                MiuixTopBarCircleButton(
-                                    imageVector = MiuixIcons.Regular.ChevronBackward,
-                                    contentDescription = "返回",
-                                    onClick = onBack,
-                                    modifier = Modifier.padding(start = MiuixTopBarActionEdgePadding)
-                                )
+                                MiuixTheme(colors = baseColors, textStyles = baseTextStyles) {
+                                    MiuixTopBarCircleButton(
+                                        imageVector = MiuixIcons.Regular.ChevronBackward,
+                                        contentDescription = "返回",
+                                        onClick = onBack,
+                                        modifier = Modifier
+                                            .graphicsLayer { translationY = MiuixModuleTopBarContentOffset.toPx() }
+                                            .padding(start = MiuixTopBarActionEdgePadding)
+                                    )
+                                }
                             },
-                            actions = actions
+                            actions = {
+                                MiuixTheme(colors = baseColors, textStyles = baseTextStyles) {
+                                    androidx.compose.foundation.layout.Row(
+                                        modifier = Modifier.graphicsLayer {
+                                            translationY = MiuixModuleTopBarContentOffset.toPx()
+                                        },
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        actions()
+                                    }
+                                }
+                            }
                         )
                     }
                 }
+            }
             }
         }
     }
 }
 
 /**
+ * 与明细模块 `MiuixViewStyler.applyBareWallpaperText` 完全一致的裸露壁纸文字颜色：
+ * - 浅色模式：主文字 `#F8FFFFFF`，次文字 `#E0FFFFFF`
+ * - 深色模式：主文字 `#EB111111`，次文字 `#C2222222`
+ */
+@Composable
+fun miuixBareWallpaperTextColor(isSecondary: Boolean = false): Color {
+    val context = LocalContext.current
+    val isCustomBg = remember(context) { ThemeConfig.isMiuixCustomBgActive(context) }
+    if (!isCustomBg) {
+        return if (isSecondary) {
+            MiuixTheme.colorScheme.onSurfaceVariantSummary
+        } else {
+            MiuixTheme.colorScheme.onSurface
+        }
+    }
+    val useLightBare = MiuixWallpaperGlass.shouldUseLightBareText(context)
+    return if (useLightBare) {
+        if (isSecondary) Color(0xE0FFFFFF) else Color(0xF8FFFFFF)
+    } else {
+        if (isSecondary) Color(0xC2222222) else Color(0xEB111111)
+    }
+}
+
+/**
+ * 与明细模块 `MiuixViewStyler.applyBareWallpaperText` 完全一致的裸露浅色文字阴影：
+ * `radius = 3dp`, `dy = 1dp`, `color = #66000000`；非自定义背景或深色文字时返回 `null`。
+ */
+@Composable
+fun miuixBareWallpaperShadow(): Shadow? {
+    val context = LocalContext.current
+    val isCustomBg = remember(context) { ThemeConfig.isMiuixCustomBgActive(context) }
+    if (!isCustomBg || !MiuixWallpaperGlass.shouldUseLightBareText(context)) return null
+    val density = LocalDensity.current
+    return remember(density) {
+        Shadow(
+            color = Color(0x66000000),
+            offset = Offset(0f, with(density) { 1.dp.toPx() }),
+            blurRadius = with(density) { 3.dp.toPx() }
+        )
+    }
+}
+
+/**
  * Package-level drop-in replacement for Miuix `SmallTitle` that adapts bare-on-wallpaper
  * section titles to the user's custom-wallpaper bare-text color setting (Auto / Dark / Light),
- * adding a subtle soft shadow when light text is active for legibility over bright highlights.
+ * adding the exact same shadow as DetailsFragment when light text is active.
  */
 @Composable
 fun SmallTitle(
@@ -905,29 +986,16 @@ fun SmallTitle(
         )
         return
     }
-    val useLightBare = MiuixWallpaperGlass.shouldUseLightBareText(context)
-    val resolvedColor = if (useLightBare) Color(0xEBFFFFFF) else Color(0xCC1F1F1F)
-    val style = if (useLightBare) {
-        TextStyle(
+    val resolvedColor = miuixBareWallpaperTextColor(isSecondary = true)
+    val shadow = miuixBareWallpaperShadow()
+    Text(
+        text = text,
+        style = TextStyle(
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             color = resolvedColor,
-            shadow = Shadow(
-                color = Color(0x66000000),
-                offset = Offset(0f, 1.5f),
-                blurRadius = 4f
-            )
-        )
-    } else {
-        TextStyle(
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            color = resolvedColor
-        )
-    }
-    Text(
-        text = text,
-        style = style,
+            shadow = shadow
+        ),
         modifier = modifier.padding(insideMargin)
     )
 }
@@ -987,142 +1055,382 @@ fun WindowDialog(
     title: String? = null,
     summary: String? = null,
     onDismissRequest: (() -> Unit)? = null,
+    onDismissFinished: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
-    val dialogHost = LocalMiuixDialogHost.current
-    if (dialogHost != null) {
-        val entryId = remember { dialogHost.allocateId() }
-        val latestOnDismiss by rememberUpdatedState(onDismissRequest)
-        val latestContent by rememberUpdatedState(content)
-        val entry = remember(entryId) {
-            MiuixDialogEntry(
-                id = entryId,
-                title = title,
-                summary = summary,
-                onDismissRequest = { latestOnDismiss?.invoke() },
-                content = { latestContent() }
-            )
-        }
-        entry.title = title
-        entry.summary = summary
-        entry.onDismissRequest = { latestOnDismiss?.invoke() }
-        entry.content = { latestContent() }
-
-        DisposableEffect(dialogHost, entryId, show) {
-            if (show) {
-                dialogHost.upsert(entry)
-            } else {
-                dialogHost.remove(entryId)
-            }
-            onDispose {
-                dialogHost.remove(entryId)
-            }
-        }
-        return
-    }
-
-    if (!show) return
     val context = LocalContext.current
     val isCustomBg = remember(context) { ThemeConfig.isMiuixCustomBgActive(context) }
     val isDark = remember(context) { ThemeConfig.isMiuixEffectiveDark(context) }
+    val dialogHost = LocalMiuixDialogHost.current
 
-    Dialog(
-        onDismissRequest = { onDismissRequest?.invoke() },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        BudgetMiuixTheme {
-            MiuixDialogOverlayContent(
-                title = title,
-                summary = summary,
-                isCustomBg = isCustomBg,
-                isDark = isDark,
-                onDismissRequest = onDismissRequest,
-                content = content
-            )
+    // Miuix 内部将外部 modifier 放在 graphicsLayer 动画层外侧（modifier.graphicsLayer { ... }）；
+    // 因此自定义背景模式下必须将 miuixLiveGlass 放到 content 内侧，才能与原生进退场/缩放/返回动画完全同步，
+    // 彻底消除点击空白处关闭时毛玻璃背景僵在原地随后生硬闪没的问题。
+    val resolvedBgColor = if (isCustomBg) Color.Transparent else MiuixDialogDefaults.backgroundColor()
+    val resolvedInsideMargin = if (isCustomBg) DpSize(0.dp, 0.dp) else MiuixDialogDefaults.insideMargin
+    val hostTitle = if (isCustomBg) null else title
+    val hostSummary = if (isCustomBg) null else summary
+    val dialogTitleColor = MiuixDialogDefaults.titleColor()
+    val dialogSummaryColor = MiuixDialogDefaults.summaryColor()
+    val wrappedContent: @Composable () -> Unit = if (isCustomBg) {
+        {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .miuixLiveGlass(
+                        cornerRadius = 32.dp,
+                        tintAlpha = if (isDark) 156 else 188,
+                        blurRadiusDp = 28f
+                    )
+                    .padding(
+                        horizontal = MiuixDialogDefaults.insideMargin.width,
+                        vertical = MiuixDialogDefaults.insideMargin.height
+                    )
+            ) {
+                title?.let {
+                    Text(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp),
+                        text = it,
+                        fontSize = MiuixTheme.textStyles.title4.fontSize,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        color = dialogTitleColor
+                    )
+                }
+                summary?.let {
+                    Text(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp),
+                        text = it,
+                        fontSize = MiuixTheme.textStyles.body1.fontSize,
+                        textAlign = TextAlign.Center,
+                        color = dialogSummaryColor
+                    )
+                }
+                content()
+            }
         }
+    } else {
+        content
     }
+
+    if (dialogHost != null) {
+        val entryId = remember { dialogHost.allocateId() }
+        DisposableEffect(dialogHost, entryId, show) {
+            dialogHost.setVisible(entryId, show)
+            onDispose {
+                dialogHost.setVisible(entryId, false)
+            }
+        }
+        // 在 MiuixAdaptiveScaffold 内使用原生 Miuix SuperDialog（挂载于 Scaffold 的 MiuixPopupHost）：
+        // 1. 原生 HyperOS 底部大圆角悬浮（宽屏居中）+ 弹簧进退场动画 + 输入法自动避让
+        // 2. 弹窗内的 SuperDropdown 按 PopupHost 栈序叠在弹窗上方，绝不被遮挡
+        MiuixSuperDialog(
+            show = show,
+            title = hostTitle,
+            summary = hostSummary,
+            backgroundColor = resolvedBgColor,
+            insideMargin = resolvedInsideMargin,
+            onDismissRequest = onDismissRequest,
+            onDismissFinished = onDismissFinished,
+            content = wrappedContent
+        )
+        return
+    }
+
+    MiuixNativeWindowDialog(
+        show = show,
+        title = hostTitle,
+        summary = hostSummary,
+        backgroundColor = resolvedBgColor,
+        insideMargin = resolvedInsideMargin,
+        onDismissRequest = onDismissRequest,
+        onDismissFinished = onDismissFinished,
+        content = wrappedContent
+    )
 }
 
+/**
+ * Package-level drop-in replacement for Miuix `WindowBottomSheet`:
+ * - Custom wallpaper mode: real-time GPU Gaussian frosted glass (`miuixLiveGlass`) matching HyperOS.
+ * - Default Miuix mode: native Miuix `SuperBottomSheet` (inside `MiuixAdaptiveScaffold`) or `WindowBottomSheet`.
+ */
 @Composable
-private fun MiuixDialogOverlayContent(
-    title: String?,
-    summary: String?,
-    isCustomBg: Boolean,
-    isDark: Boolean,
-    onDismissRequest: (() -> Unit)?,
+fun WindowBottomSheet(
+    show: Boolean,
+    title: String? = null,
+    startAction: (@Composable () -> Unit)? = null,
+    endAction: (@Composable () -> Unit)? = null,
+    allowDismiss: Boolean = true,
+    onDismissRequest: (() -> Unit)? = null,
+    onDismissFinished: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
-    BackHandler { onDismissRequest?.invoke() }
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = if (isDark) 0.48f else 0.30f))
-            .imePadding()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = { onDismissRequest?.invoke() }
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        val shape = RoundedCornerShape(28.dp)
-        val surfaceModifier = if (isCustomBg) {
-            Modifier.miuixLiveGlass(
-                cornerRadius = 28.dp,
-                tintAlpha = if (isDark) 156 else 188,
-                blurRadiusDp = 28f
-            )
-        } else {
-            val solidBg = if (isDark) {
-                MiuixTheme.colorScheme.surfaceContainer
-            } else {
-                Color(0xFFF4F4F4)
-            }
-            Modifier.background(solidBg)
-        }
+    val context = LocalContext.current
+    val isCustomBg = remember(context) { ThemeConfig.isMiuixCustomBgActive(context) }
+    val isDark = remember(context) { ThemeConfig.isMiuixEffectiveDark(context) }
+    val dialogHost = LocalMiuixDialogHost.current
+    val density = LocalDensity.current
 
-        Column(
-            modifier = Modifier
-                .padding(horizontal = 24.dp, vertical = 20.dp)
-                .fillMaxWidth()
-                .widthIn(max = 420.dp)
-                .clip(shape)
-                .then(surfaceModifier)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {}
+    // 同 WindowDialog：将 miuixLiveGlass 移入 Miuix BottomSheetColumn 的 graphicsLayer 内侧，
+    // 通过向上贴齐原生空 DragHandleArea (24dp) + 空 TitleAndActionsRow (18dp) = 42dp，
+    // 让毛玻璃背景与抽屉内容在进场、点击空白关闭、下拉手势与返回手势中 100% 同步滑动。
+    val resolvedBgColor = if (isCustomBg) Color.Transparent else MiuixBottomSheetDefaults.backgroundColor()
+    val resolvedInsideMargin = if (isCustomBg) DpSize(0.dp, 0.dp) else MiuixBottomSheetDefaults.insideMargin
+    val resolvedDragHandleColor = if (isCustomBg) Color.Transparent else MiuixBottomSheetDefaults.dragHandleColor()
+    val hostTitle = if (isCustomBg) null else title
+    val hostStartAction = if (isCustomBg) null else startAction
+    val hostEndAction = if (isCustomBg) null else endAction
+    val sheetHandleColor = MiuixBottomSheetDefaults.dragHandleColor()
+    val headerOverlapPx = with(density) { 42.dp.roundToPx() }
+    val wrappedContent: @Composable () -> Unit = if (isCustomBg) {
+        {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints)
+                        val reportedHeight = (placeable.height - headerOverlapPx).coerceAtLeast(0)
+                        layout(placeable.width, reportedHeight) {
+                            placeable.place(0, -headerOverlapPx)
+                        }
+                    }
+                    .miuixLiveGlass(
+                        cornerRadius = 28.dp,
+                        tintAlpha = if (isDark) 156 else 188,
+                        blurRadiusDp = 28f
+                    )
+                    .padding(horizontal = MiuixBottomSheetDefaults.insideMargin.width)
+                    .padding(bottom = MiuixBottomSheetDefaults.insideMargin.height)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(45.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(sheetHandleColor)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp, bottom = 12.dp)
+                ) {
+                    Box(modifier = Modifier.align(Alignment.CenterStart)) {
+                        startAction?.invoke()
+                    }
+                    title?.let {
+                        Text(
+                            text = it,
+                            modifier = Modifier.align(Alignment.Center),
+                            fontSize = MiuixTheme.textStyles.title4.fontSize,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                            color = MiuixTheme.colorScheme.onSurface
+                        )
+                    }
+                    Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                        endAction?.invoke()
+                    }
+                }
+                content()
+            }
+        }
+    } else {
+        content
+    }
+
+    if (dialogHost != null) {
+        val entryId = remember { dialogHost.allocateId() }
+        DisposableEffect(dialogHost, entryId, show) {
+            dialogHost.setVisible(entryId, show)
+            onDispose {
+                dialogHost.setVisible(entryId, false)
+            }
+        }
+        MiuixSuperBottomSheet(
+            show = show,
+            title = hostTitle,
+            startAction = hostStartAction,
+            endAction = hostEndAction,
+            backgroundColor = resolvedBgColor,
+            insideMargin = resolvedInsideMargin,
+            dragHandleColor = resolvedDragHandleColor,
+            allowDismiss = allowDismiss,
+            onDismissRequest = onDismissRequest,
+            onDismissFinished = onDismissFinished,
+            content = wrappedContent
+        )
+        return
+    }
+
+    MiuixNativeWindowBottomSheet(
+        show = show,
+        title = hostTitle,
+        startAction = hostStartAction,
+        endAction = hostEndAction,
+        backgroundColor = resolvedBgColor,
+        insideMargin = resolvedInsideMargin,
+        dragHandleColor = resolvedDragHandleColor,
+        allowDismiss = allowDismiss,
+        onDismissRequest = onDismissRequest,
+        onDismissFinished = onDismissFinished,
+        content = wrappedContent
+    )
+}
+
+/**
+ * 弹窗/抽屉内部子控件（选项行、胶囊、信息条、卡片）统一毛玻璃修饰符：
+ * - 自定义壁纸模式：实时 GPU 高斯模糊 (`miuixLiveGlass`) + 半透明着色，让悬浮窗内每一个控件都呈现毛玻璃层次。
+ * - 普通 Miuix 模式：直接渲染 `fallbackBg` 实色背景。
+ */
+fun Modifier.miuixDialogItemGlass(
+    cornerRadius: Dp = 12.dp,
+    fallbackBg: Color = Color.Unspecified,
+    tintBaseColor: Color? = null,
+    tintAlpha: Int? = null,
+    highlighted: Boolean = false
+): Modifier = composed {
+    val context = LocalContext.current
+    val isCustomBg = remember(context) { ThemeConfig.isMiuixCustomBgActive(context) }
+    val isDark = remember(context) { ThemeConfig.isMiuixEffectiveDark(context) }
+    val shape = RoundedCornerShape(cornerRadius)
+
+    if (!isCustomBg) {
+        val resolvedBg = if (fallbackBg != Color.Unspecified) {
+            fallbackBg
+        } else if (highlighted) {
+            MiuixTheme.colorScheme.primary.copy(alpha = 0.14f)
+        } else {
+            MiuixTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f)
+        }
+        return@composed this
+            .clip(shape)
+            .background(resolvedBg)
+    }
+
+    val resolvedBase = tintBaseColor ?: if (highlighted) {
+        MiuixTheme.colorScheme.primary
+    } else {
+        MiuixTheme.colorScheme.secondaryContainer
+    }
+    val resolvedAlpha = tintAlpha ?: if (highlighted) {
+        if (isDark) 156 else 168
+    } else {
+        if (isDark) 108 else 132
+    }
+    val borderCol = if (highlighted) {
+        MiuixTheme.colorScheme.primary.copy(alpha = if (isDark) 0.55f else 0.45f)
+    } else null
+
+    this
+        .miuixLiveGlass(
+            cornerRadius = cornerRadius,
+            tintBaseColor = resolvedBase,
+            tintAlpha = resolvedAlpha,
+            borderColor = borderCol,
+            blurRadiusDp = 20f
+        )
+        .clip(shape)
+}
+
+/**
+ * 全项目统一的底部悬浮主操作按钮：
+ * - 自定义壁纸模式：实时 GPU 毛玻璃胶囊 + 主色轻染色 + 柔和玻璃高光边框；
+ * - 默认主题模式：底部柔和渐隐底托遮罩 + 轻透主色悬浮胶囊，避免滚动卡片在按钮边缘生硬截断。
+ */
+@Composable
+fun MiuixFloatingBottomPrimaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    val context = LocalContext.current
+    val isCustomBg = remember(context) { ThemeConfig.isMiuixCustomBgActive(context) }
+    val isDark = ThemeConfig.isMiuixEffectiveDark(context)
+    val shape = RoundedCornerShape(18.dp)
+    val bgBase = MiuixTheme.colorScheme.background
+    val primary = MiuixTheme.colorScheme.primary
+
+    val scrimModifier = if (isCustomBg) {
+        Modifier
+    } else {
+        Modifier.background(
+            Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.0f to Color.Transparent,
+                    0.35f to bgBase.copy(alpha = 0.82f),
+                    1.0f to bgBase.copy(alpha = 0.96f)
                 )
-                .padding(22.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            if (!title.isNullOrEmpty()) {
+            )
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(scrimModifier)
+            .navigationBarsPadding()
+            .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 12.dp)
+    ) {
+        if (isCustomBg) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .miuixLiveGlass(
+                        cornerRadius = 18.dp,
+                        blurRadiusDp = 26f
+                    )
+                    .clip(shape)
+                    .background(primary.copy(alpha = if (enabled) 0.36f else 0.18f))
+                    .border(
+                        width = 0.6.dp,
+                        color = Color.White.copy(alpha = if (isDark) 0.22f else 0.55f),
+                        shape = shape
+                    )
+                    .clickable(enabled = enabled, onClick = onClick)
+                    .padding(vertical = 15.dp),
+                contentAlignment = Alignment.Center
+            ) {
                 Text(
-                    text = title,
-                    fontSize = 18.sp,
+                    text = text,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = MiuixTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
+                    color = Color.White.copy(alpha = if (enabled) 1f else 0.65f)
                 )
             }
-            if (!summary.isNullOrEmpty()) {
-                Spacer(modifier = Modifier.height(6.dp))
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(primary.copy(alpha = if (enabled) 0.92f else 0.45f))
+                    .border(
+                        width = 0.6.dp,
+                        color = Color.White.copy(alpha = if (isDark) 0.16f else 0.28f),
+                        shape = shape
+                    )
+                    .clickable(enabled = enabled, onClick = onClick)
+                    .padding(vertical = 15.dp),
+                contentAlignment = Alignment.Center
+            ) {
                 Text(
-                    text = summary,
-                    fontSize = 13.5.sp,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
+                    text = text,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MiuixTheme.colorScheme.onPrimary.copy(alpha = if (enabled) 1f else 0.72f)
                 )
             }
-            if (!title.isNullOrEmpty() || !summary.isNullOrEmpty()) {
-                Spacer(modifier = Modifier.height(16.dp))
-            }
-            content()
         }
     }
 }

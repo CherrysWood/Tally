@@ -125,10 +125,7 @@ public class QuickAddTileService extends TileService {
             params.height = WindowManager.LayoutParams.MATCH_PARENT;
             params.flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_DIM_BEHIND;
             params.dimAmount = 0.5f;
-            com.example.budgetapp.miuix.MiuixViewStyler.applyHyperOsGlassLayoutParams(this, params);
-            params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN;
-            params.gravity = Gravity.CENTER;
-            params.y = -350;
+            com.example.budgetapp.miuix.MiuixQuickOverlayController.configureLayoutParams(this, params);
 
             ContextThemeWrapper themeContext = new ContextThemeWrapper(this, R.style.Theme_BudgetApp);
             LayoutInflater inflater = LayoutInflater.from(themeContext);
@@ -153,7 +150,6 @@ public class QuickAddTileService extends TileService {
             RecyclerView rvCategory = floatView.findViewById(R.id.rv_window_category);
             TextView tvCategoryHint = floatView.findViewById(R.id.tv_window_category_hint);
             EditText etCategory = floatView.findViewById(R.id.et_window_category);
-            EditText etNote = floatView.findViewById(R.id.et_window_note);
             EditText etRemark = floatView.findViewById(R.id.et_window_remark);
             Spinner spAsset = floatView.findViewById(R.id.sp_asset);
             Button btnCurrency = floatView.findViewById(R.id.btn_window_currency);
@@ -196,6 +192,14 @@ public class QuickAddTileService extends TileService {
             Button btnViewPhoto = floatView.findViewById(R.id.btn_window_view_photo);
 
             EditText etTarget = floatView.findViewById(R.id.et_window_target);
+            View cardCategory = floatView.findViewById(R.id.card_window_category);
+            View layoutLedgerAssetRow = floatView.findViewById(R.id.layout_ledger_asset_row);
+            View layoutTransfer = floatView.findViewById(R.id.layout_window_transfer);
+            Spinner spTransferFrom = floatView.findViewById(R.id.sp_window_transfer_from);
+            Spinner spTransferTo = floatView.findViewById(R.id.sp_window_transfer_to);
+            TextView btnTransferSwap = floatView.findViewById(R.id.btn_window_transfer_swap);
+            EditText etTransferFee = floatView.findViewById(R.id.et_window_transfer_fee);
+            final List<AssetAccount> transferAssets = new ArrayList<>();
 
             etAmount.setText("");
             etAmount.requestFocus();
@@ -298,6 +302,19 @@ public class QuickAddTileService extends TileService {
             rvCategory.setAdapter(categoryAdapter);
 
             rgType.setOnCheckedChangeListener((group, checkedId) -> {
+                boolean isTransfer = (checkedId == R.id.rb_window_transfer);
+                if (cardCategory != null) cardCategory.setVisibility(isTransfer ? View.GONE : View.VISIBLE);
+                if (layoutLedgerAssetRow != null) layoutLedgerAssetRow.setVisibility(isTransfer ? View.GONE : View.VISIBLE);
+                if (layoutTransfer != null) layoutTransfer.setVisibility(isTransfer ? View.VISIBLE : View.GONE);
+                if (ivExcludeBudget != null && isBudgetFeatureEnabled) {
+                    ivExcludeBudget.setVisibility(isTransfer ? View.GONE : View.VISIBLE);
+                }
+                if (isTransfer) {
+                    selectedCategory[0] = "资产互转";
+                    selectedSubCategory = null;
+                    updateCategoryHint.run();
+                    return;
+                }
                 if (checkedId == R.id.rb_window_income) {
                     rvCategory.setVisibility(View.VISIBLE);
                     etTarget.setVisibility(View.GONE);
@@ -332,38 +349,69 @@ public class QuickAddTileService extends TileService {
                 updateCategoryHint.run();
             });
 
-            SimpleDateFormat sdf = new SimpleDateFormat("MM-dd HH:mm", Locale.getDefault());
-            etNote.setText(sdf.format(new Date()));
+            final long[] selectedTime = { System.currentTimeMillis() };
 
             AssistantConfig config = new AssistantConfig(this);
             boolean isAssetEnabled = config.isAssetsEnabled();
 
+            final com.example.budgetapp.util.AssetSpinnerAdapter transferFromAdapter =
+                    spTransferFrom != null ? new com.example.budgetapp.util.AssetSpinnerAdapter(themeContext) : null;
+            final com.example.budgetapp.util.AssetSpinnerAdapter transferToAdapter =
+                    spTransferTo != null ? new com.example.budgetapp.util.AssetSpinnerAdapter(themeContext) : null;
+            if (spTransferFrom != null && transferFromAdapter != null) {
+                spTransferFrom.setAdapter(transferFromAdapter);
+                com.example.budgetapp.util.AssetSpinnerAdapter.limitDropDownHeight(spTransferFrom);
+            }
+            if (spTransferTo != null && transferToAdapter != null) {
+                spTransferTo.setAdapter(transferToAdapter);
+                com.example.budgetapp.util.AssetSpinnerAdapter.limitDropDownHeight(spTransferTo);
+            }
+            if (btnTransferSwap != null && spTransferFrom != null && spTransferTo != null) {
+                btnTransferSwap.setOnClickListener(v -> {
+                    com.example.budgetapp.util.HapticUtils.tap(v);
+                    int f = spTransferFrom.getSelectedItemPosition();
+                    int t = spTransferTo.getSelectedItemPosition();
+                    if (f >= 0 && t >= 0) {
+                        spTransferFrom.setSelection(t);
+                        spTransferTo.setSelection(f);
+                    }
+                });
+            }
+
+            final com.example.budgetapp.util.AssetSpinnerAdapter adapter =
+                    isAssetEnabled ? new com.example.budgetapp.util.AssetSpinnerAdapter(themeContext) : null;
             if (isAssetEnabled) {
                 spAsset.setVisibility(View.VISIBLE);
-                com.example.budgetapp.util.AssetSpinnerAdapter adapter = new com.example.budgetapp.util.AssetSpinnerAdapter(this);
                 spAsset.setAdapter(adapter);
                 com.example.budgetapp.util.AssetSpinnerAdapter.limitDropDownHeight(spAsset);
+            } else {
+                spAsset.setVisibility(View.GONE);
+            }
 
-                AppDatabase.databaseWriteExecutor.execute(() -> {
-                    // 【修改】同时加载资产(0)和负债(1)
-                    List<AssetAccount> assets = AppDatabase.getDatabase(this).assetAccountDao().getAssetsByTypeSync(0);
-                    List<AssetAccount> liabilities = AppDatabase.getDatabase(this).assetAccountDao().getAssetsByTypeSync(1);
+            AppDatabase.databaseWriteExecutor.execute(() -> {
+                List<AssetAccount> assets = AppDatabase.getDatabase(this).assetAccountDao().getAssetsByTypeSync(0);
+                List<AssetAccount> liabilities = AppDatabase.getDatabase(this).assetAccountDao().getAssetsByTypeSync(1);
 
-                    loadedAssets.clear();
-                    AssetAccount noAsset = new AssetAccount("不关联资产", 0, 0);
-                    noAsset.id = 0;
-                    loadedAssets.add(noAsset);
+                loadedAssets.clear();
+                AssetAccount noAsset = new AssetAccount("不关联资产", 0, 0);
+                noAsset.id = 0;
+                loadedAssets.add(noAsset);
 
-                    if (assets != null) loadedAssets.addAll(assets);
-                    if (liabilities != null) loadedAssets.addAll(liabilities);
+                transferAssets.clear();
+                if (assets != null) {
+                    loadedAssets.addAll(assets);
+                    transferAssets.addAll(assets);
+                }
+                if (liabilities != null) {
+                    loadedAssets.addAll(liabilities);
+                    transferAssets.addAll(liabilities);
+                }
 
-//                    List<String> names = new ArrayList<>();
-//                    for (AssetAccount a : loadedAssets) names.add(a.name);
-
-                    int defaultAssetId = config.getDefaultAssetId();
-                    new Handler(Looper.getMainLooper()).post(() -> {
+                int defaultAssetId = config.getDefaultAssetId();
+                new Handler(Looper.getMainLooper()).post(() -> {
+                    if (adapter != null) {
                         adapter.clear();
-                        adapter.addAll(loadedAssets); // 修改：直接传入 loadedAssets
+                        adapter.addAll(loadedAssets);
                         adapter.notifyDataSetChanged();
                         if (defaultAssetId != -1) {
                             for (int i = 0; i < loadedAssets.size(); i++) {
@@ -373,11 +421,50 @@ public class QuickAddTileService extends TileService {
                                 }
                             }
                         }
-                    });
+                    }
+                    if (transferFromAdapter != null && transferToAdapter != null) {
+                        transferFromAdapter.clear();
+                        transferFromAdapter.addAll(transferAssets);
+                        transferFromAdapter.notifyDataSetChanged();
+                        transferToAdapter.clear();
+                        transferToAdapter.addAll(transferAssets);
+                        transferToAdapter.notifyDataSetChanged();
+                        int fromIdx = 0;
+                        if (defaultAssetId > 0) {
+                            for (int i = 0; i < transferAssets.size(); i++) {
+                                if (transferAssets.get(i).id == defaultAssetId) {
+                                    fromIdx = i;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!transferAssets.isEmpty()) {
+                            spTransferFrom.setSelection(fromIdx);
+                            int toIdx = (transferAssets.size() > 1) ? ((fromIdx == 0) ? 1 : 0) : 0;
+                            spTransferTo.setSelection(toIdx);
+                        }
+                    }
                 });
-            } else {
-                spAsset.setVisibility(View.GONE);
-            }
+            });
+
+            long initialAaTakeoverId = com.example.budgetapp.aa.AaQuickRecordHelper.getTakeoverLedgerId(getApplicationContext());
+            final com.example.budgetapp.util.LedgerSpinnerHelper.Binding ledgerBinding =
+                    com.example.budgetapp.util.LedgerSpinnerHelper.attachAboveAnchor(
+                            themeContext, getApplicationContext(), spAsset, false, initialAaTakeoverId
+                    );
+            ledgerBinding.setOnLedgerSelectedListener(selectedLedger -> {
+                boolean isAa = selectedLedger != null && selectedLedger.isAaMode();
+                if (isAa) {
+                    if (rgType.getCheckedRadioButtonId() != R.id.rb_window_expense) {
+                        rgType.check(R.id.rb_window_expense);
+                    }
+                    spAsset.setVisibility(View.GONE);
+                    btnSave.setText("记入 AA");
+                } else {
+                    spAsset.setVisibility(isAssetEnabled ? View.VISIBLE : View.GONE);
+                    btnSave.setText("保存");
+                }
+            });
 
             btnSave.setOnClickListener(v -> {
                 String amountStr = etAmount.getText().toString();
@@ -387,20 +474,58 @@ public class QuickAddTileService extends TileService {
                 }
                 try {
                     double finalAmount = Double.parseDouble(amountStr);
-                    String finalNote = etNote.getText().toString();
+                    String finalNote = com.example.budgetapp.miuix.MiuixQuickOverlayController.formatNoteTimestamp(selectedTime[0]);
                     String finalRemark = etRemark.getText().toString().trim();
 
                     int checkedId = rgType.getCheckedRadioButtonId();
                     int finalType = 0;
                     if (checkedId == R.id.rb_window_income) finalType = 1;
+                    else if (checkedId == R.id.rb_window_transfer) finalType = 2;
                     else if (checkedId == R.id.rb_window_liability) finalType = 3;
                     else if (checkedId == R.id.rb_window_loan) finalType = 4;
 
                     String finalCat = selectedCategory[0];
                     String targetObject = null;
                     int liabilityLoanType = -1;
+                    int targetAssetId = 0;
+                    double transferFee = 0.0;
 
-                    if (checkedId == R.id.rb_window_liability) {
+                    int assetId = 0;
+                    if (finalType == 2) {
+                        finalCat = "资产互转";
+                        if (transferAssets.size() < 2) {
+                            Toast.makeText(this, "请先在资产页添加至少两个账户", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        int fPos = spTransferFrom != null ? spTransferFrom.getSelectedItemPosition() : -1;
+                        int tPos = spTransferTo != null ? spTransferTo.getSelectedItemPosition() : -1;
+                        if (fPos < 0 || fPos >= transferAssets.size() || tPos < 0 || tPos >= transferAssets.size()) {
+                            Toast.makeText(this, "请选择转出和转入账户", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        AssetAccount fromAcc = transferAssets.get(fPos);
+                        AssetAccount toAcc = transferAssets.get(tPos);
+                        if (fromAcc.id == toAcc.id) {
+                            Toast.makeText(this, "转出和转入账户不能相同", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        assetId = fromAcc.id;
+                        targetAssetId = toAcc.id;
+                        if (etTransferFee != null) {
+                            String feeStr = etTransferFee.getText().toString().trim();
+                            if (!feeStr.isEmpty()) {
+                                try {
+                                    transferFee = Math.max(0.0, Double.parseDouble(feeStr));
+                                } catch (Exception ignored) {
+                                    Toast.makeText(this, "手续费格式错误", Toast.LENGTH_SHORT).show();
+                                    return;
+                                }
+                            }
+                        }
+                        if (finalRemark.isEmpty()) {
+                            finalRemark = fromAcc.name + " → " + toAcc.name;
+                        }
+                    } else if (checkedId == R.id.rb_window_liability) {
                         targetObject = etTarget.getText().toString().trim();
                         if (targetObject.isEmpty()) { Toast.makeText(this, "请输入负债对象", Toast.LENGTH_SHORT).show(); return; }
                         liabilityLoanType = 1; // 1代表负债资产
@@ -418,8 +543,7 @@ public class QuickAddTileService extends TileService {
                         }
                     }
 
-                    int assetId = 0;
-                    if (isAssetEnabled) {
+                    if (finalType != 2 && isAssetEnabled) {
                         int selectedPos = spAsset.getSelectedItemPosition();
                         if (selectedPos >= 0 && selectedPos < loadedAssets.size()) {
                             assetId = loadedAssets.get(selectedPos).id;
@@ -427,12 +551,20 @@ public class QuickAddTileService extends TileService {
                     }
 
                     String symbol = isCurrencyEnabled ? btnCurrency.getText().toString() : "¥";
+                    long selectedLedgerId = finalType == 2 ? 0L : ledgerBinding.getSelectedLedgerId();
+                    boolean isAaSelected = finalType != 2 && ledgerBinding.isSelectedAaLedger();
+                    if (isAaSelected && finalType != 0) {
+                        Toast.makeText(this, "AA 账本仅支持记录支出", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
 
-                    // 【修改】加上最后的 isExcludedFromBudget[0]
-                    saveToDatabase(finalAmount, finalType, finalCat, selectedSubCategory, finalNote, finalRemark, assetId, symbol, currentPhotoPath[0], targetObject, liabilityLoanType, isExcludedFromBudget[0]);
+                    // 【修改】加上最后的 isExcludedFromBudget[0]、selectedLedgerId、selectedTime[0]、targetAssetId、transferFee
+                    saveToDatabase(finalAmount, finalType, finalCat, finalType == 2 ? "" : selectedSubCategory, finalNote, finalRemark, assetId, symbol, currentPhotoPath[0], targetObject, liabilityLoanType, finalType != 2 && isExcludedFromBudget[0], selectedLedgerId, selectedTime[0], targetAssetId, transferFee);
                     closeWindow(windowManager, floatView);
-                    com.example.budgetapp.util.BookkeepingToastHelper.show(
-                            this, "快捷磁贴记账", finalType, finalAmount, finalCat, selectedSubCategory, finalRemark);
+                    if (!isAaSelected) {
+                        com.example.budgetapp.util.BookkeepingToastHelper.show(
+                                this, "快捷磁贴记账", finalType, finalAmount, finalCat, finalType == 2 ? "" : selectedSubCategory, finalRemark);
+                    }
                 } catch (Exception e) {
                     Toast.makeText(this, "金额格式错误", Toast.LENGTH_SHORT).show();
                 }
@@ -440,6 +572,18 @@ public class QuickAddTileService extends TileService {
 
             btnCancel.setOnClickListener(v -> closeWindow(windowManager, floatView));
             com.example.budgetapp.miuix.MiuixViewStyler.applyToViewTree(this, floatView);
+            com.example.budgetapp.miuix.MiuixQuickOverlayController.attach(
+                    themeContext,
+                    floatView,
+                    false,
+                    selectedTime[0],
+                    ts -> selectedTime[0] = ts,
+                    selectedSubCategory,
+                    sub -> {
+                        selectedSubCategory = sub;
+                        updateCategoryHint.run();
+                    }
+            );
             windowManager.addView(floatView, params);
 
         } catch (Exception e) {
@@ -626,12 +770,40 @@ public class QuickAddTileService extends TileService {
         }
     }
 
-    private void saveToDatabase(double amount, int type, String category, String subCategory, String note, String remark, int assetId, String currencySymbol, String photoPath, String targetObject, int liabilityLoanType, boolean excludeFromBudget) {
+    private void saveToDatabase(double amount, int type, String category, String subCategory, String note, String remark, int assetId, String currencySymbol, String photoPath, String targetObject, int liabilityLoanType, boolean excludeFromBudget, long ledgerId, long txTime, int targetAssetId, double transferFee) {
+        final long finalTxTime = txTime > 0L ? txTime : System.currentTimeMillis();
         AppDatabase.databaseWriteExecutor.execute(() -> {
             AppDatabase db = AppDatabase.getDatabase(getApplicationContext());
+            if (ledgerId > 0L) {
+                com.example.budgetapp.database.LedgerEntity targetLedger = db.ledgerDao().getLedgerByIdSync(ledgerId);
+                if (targetLedger != null && targetLedger.isAaMode() && type == 0) {
+                    com.example.budgetapp.aa.AaQuickRecordHelper.QuickAaInsertResult res =
+                            com.example.budgetapp.aa.AaQuickRecordHelper.insertQuickAaExpenseSync(
+                                    getApplicationContext(),
+                                    ledgerId,
+                                    amount,
+                                    category,
+                                    subCategory,
+                                    note,
+                                    remark,
+                                    finalTxTime
+                            );
+                    if (res != null) {
+                        String tip = String.format(
+                                Locale.CHINA,
+                                "[AA·%s] 已记入 %.2f（%s买单·%d人均摊）",
+                                res.getLedgerName(), amount, res.getPayerName(), res.getMemberCount()
+                        );
+                        new Handler(Looper.getMainLooper()).post(() ->
+                                Toast.makeText(getApplicationContext(), tip, Toast.LENGTH_SHORT).show()
+                        );
+                    }
+                    return;
+                }
+            }
 
             Transaction t = new Transaction();
-            t.date = System.currentTimeMillis();
+            t.date = finalTxTime;
             t.type = type;
             t.category = category;
             t.subCategory = subCategory;
@@ -639,12 +811,18 @@ public class QuickAddTileService extends TileService {
             t.note = note;
             t.remark = remark;
             t.assetId = assetId;
+            t.targetAssetId = type == 2 ? targetAssetId : 0;
+            t.transferFee = type == 2 ? Math.max(0.0, transferFee) : 0.0;
             t.currencySymbol = currencySymbol;
             t.photoPath = photoPath;
             t.targetObject = targetObject;
 
             t.excludeFromBudget = excludeFromBudget;
+            t.ledgerId = ledgerId > 0L
+                    ? ledgerId
+                    : com.example.budgetapp.util.LedgerManager.getDefaultLedgerIdSync(getApplicationContext());
 
+            com.example.budgetapp.util.TagManager.autoPopulateTagsIfNeeded(this, t);
             db.transactionDao().insert(t);
 
             // 1. 同步影响【对方资产】（负债/借出对象）
@@ -690,8 +868,26 @@ public class QuickAddTileService extends TileService {
                 }
             }
 
-            // 2. 同步影响【己方资产】（使用的支付/收款账户）
-            if (assetId != 0) {
+            // 2. 同步影响【己方资产】（使用的支付/收款账户；转账为双向同步）
+            if (type == 2) {
+                if (assetId != 0) {
+                    AssetAccount fromAsset = db.assetAccountDao().getAssetByIdSync(assetId);
+                    if (fromAsset != null) {
+                        double outDelta = amount + Math.max(0.0, transferFee);
+                        if (fromAsset.type == 0) fromAsset.amount -= outDelta;
+                        else if (fromAsset.type == 1 || fromAsset.type == 2) fromAsset.amount += outDelta;
+                        db.assetAccountDao().update(fromAsset);
+                    }
+                }
+                if (targetAssetId != 0 && targetAssetId != assetId) {
+                    AssetAccount toAsset = db.assetAccountDao().getAssetByIdSync(targetAssetId);
+                    if (toAsset != null) {
+                        if (toAsset.type == 0) toAsset.amount += amount;
+                        else if (toAsset.type == 1 || toAsset.type == 2) toAsset.amount = Math.max(0.0, toAsset.amount - amount);
+                        db.assetAccountDao().update(toAsset);
+                    }
+                }
+            } else if (assetId != 0) {
                 AssetAccount asset = db.assetAccountDao().getAssetByIdSync(assetId);
                 if (asset != null) {
                     if (asset.type == 0) {

@@ -20,8 +20,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.ui.res.painterResource
+import com.example.budgetapp.R
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Lock
 import androidx.compose.runtime.Composable
@@ -405,8 +405,18 @@ private sealed class MiuixTimelineEntry(val timestamp: Long) {
 object MiuixBudgetHistoryEntry {
     @JvmStatic
     fun attach(activity: ComponentActivity, viewModel: FinanceViewModel) {
+        val sourceBounds = CardSourceBounds.readFromIntent(activity.intent)
+        CardSourceBounds.disableActivityTransition(activity, isOpen = true)
         activity.setContent {
-            MiuixBudgetHistoryScreen(viewModel = viewModel, onBack = { activity.finish() })
+            MiuixCardExpandContainer(
+                sourceBounds = sourceBounds,
+                onDismissed = {
+                    activity.finish()
+                    CardSourceBounds.disableActivityTransition(activity, isOpen = false)
+                }
+            ) { controller ->
+                MiuixBudgetHistoryScreen(viewModel = viewModel, onBack = { controller.dismiss() })
+            }
         }
     }
 }
@@ -757,7 +767,7 @@ fun MiuixAuthScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Fingerprint,
+                                painter = painterResource(id = R.drawable.ic_fingerprint_24),
                                 contentDescription = "生物识别解锁",
                                 tint = MiuixTheme.colorScheme.primary,
                                 modifier = Modifier.size(22.dp)

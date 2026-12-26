@@ -111,11 +111,14 @@ internal class MiuixNavStackState<T>(initialRoute: T) {
 internal fun <T> rememberMiuixNavStackState(initialRoute: T): MiuixNavStackState<T> =
     remember { MiuixNavStackState(initialRoute) }
 
-private fun Modifier.blockBehindInput(): Modifier =
+private fun Modifier.blockInputWhen(blocked: () -> Boolean): Modifier =
     pointerInput(Unit) {
         awaitPointerEventScope {
             while (true) {
-                awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (blocked()) {
+                    event.changes.forEach { it.consume() }
+                }
             }
         }
     }
@@ -132,11 +135,26 @@ internal fun <T> MiuixNavStackHost(
     content: @Composable (route: T) -> Unit,
 ) {
     val progress = remember { Animatable(1f) }
+    var activeTransitionId by remember { mutableIntStateOf(state.transitionId) }
+
+    val readProgress: () -> Float = {
+        if (activeTransitionId != state.transitionId) {
+            when (state.direction) {
+                MiuixNavDirection.PUSH -> 0f
+                MiuixNavDirection.POP -> 1f
+                MiuixNavDirection.IDLE -> 1f
+            }
+        } else {
+            progress.value
+        }
+    }
 
     LaunchedEffect(state.transitionId) {
+        val tid = state.transitionId
         when (state.direction) {
             MiuixNavDirection.PUSH -> {
                 progress.snapTo(0f)
+                activeTransitionId = tid
                 progress.animateTo(
                     targetValue = 1f,
                     animationSpec = tween(
@@ -148,6 +166,7 @@ internal fun <T> MiuixNavStackHost(
             }
             MiuixNavDirection.POP -> {
                 progress.snapTo(1f)
+                activeTransitionId = tid
                 progress.animateTo(
                     targetValue = 0f,
                     animationSpec = tween(
@@ -161,6 +180,7 @@ internal fun <T> MiuixNavStackHost(
             }
             MiuixNavDirection.IDLE -> {
                 progress.snapTo(1f)
+                activeTransitionId = tid
             }
         }
     }
@@ -172,33 +192,48 @@ internal fun <T> MiuixNavStackHost(
     BoxWithConstraints(modifier = modifier.fillMaxSize().clipToBounds()) {
         val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val dir = state.direction
-        val animValue = progress.value
         val stackSize = state.stack.size
         val popping = state.poppingEntry
 
-        // Render all stack entries so scroll positions & top-bar collapse states stay alive.
-        state.stack.forEachIndexed { index, entry ->
+        // Keep the popping entry in the same keyed loop as stack entries so Compose never
+        // disposes and recreates the exiting page during POP (which would reset scroll state,
+        // LiveData initial state, and wallpaper AndroidView and cause a visible flash).
+        val isPopActive = dir == MiuixNavDirection.POP && popping != null
+        val renderedEntries = if (isPopActive) {
+            ArrayList<MiuixNavEntry<T>>(stackSize + 1).apply {
+                addAll(state.stack)
+                add(popping!!)
+            }
+        } else {
+            state.stack
+        }
+
+        renderedEntries.forEachIndexed { index, entry ->
             key(entry.id) {
-                val isTop = index == stackSize - 1
+                val isPoppingTop = isPopActive && index == stackSize
+                val isTop = !isPoppingTop && index == stackSize - 1
                 val isUnderlay = when (dir) {
                     MiuixNavDirection.PUSH -> index == stackSize - 2
-                    MiuixNavDirection.POP -> isTop && popping != null
+                    MiuixNavDirection.POP -> isTop && isPopActive
                     MiuixNavDirection.IDLE -> false
                 }
                 val isEnteringTop = dir == MiuixNavDirection.PUSH && isTop
                 val isHiddenBelow = when (dir) {
                     MiuixNavDirection.PUSH -> index < stackSize - 2
-                    MiuixNavDirection.POP -> !isTop
+                    MiuixNavDirection.POP -> !isPoppingTop && !isTop
                     MiuixNavDirection.IDLE -> !isTop
                 }
-                val interactive = dir == MiuixNavDirection.IDLE && isTop
+                val isBlocked by androidx.compose.runtime.rememberUpdatedState(
+                    isPoppingTop || !(dir == MiuixNavDirection.IDLE && isTop)
+                )
 
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
+                            val animValue = readProgress()
                             when {
-                                isEnteringTop -> {
+                                isEnteringTop || isPoppingTop -> {
                                     translationX = widthPx * (1f - animValue)
                                     alpha = 1f
                                 }
@@ -216,22 +251,30 @@ internal fun <T> MiuixNavStackHost(
                                 }
                             }
                         }
-                        .then(if (interactive) Modifier else Modifier.blockBehindInput())
+                        .blockInputWhen { isBlocked }
                 ) {
                     content(entry.route)
 
-                    // Subtle left-edge depth shadow on the incoming page during push.
-                    if (isEnteringTop && animValue < 0.999f) {
+                    // Subtle left-edge depth shadow on the incoming/popping page during transition.
+                    if (isEnteringTop || isPoppingTop) {
                         Box(
                             modifier = Modifier
                                 .fillMaxHeight()
                                 .width(12.dp)
-                                .graphicsLayer { translationX = -size.width }
+                                .graphicsLayer {
+                                    val animValue = readProgress()
+                                    translationX = -size.width
+                                    alpha = if (isPoppingTop) {
+                                        if (animValue > 0.001f) animValue else 0f
+                                    } else {
+                                        if (animValue < 0.999f) 1f - animValue * 0.5f else 0f
+                                    }
+                                }
                                 .background(
                                     Brush.horizontalGradient(
                                         colors = listOf(
                                             Color.Transparent,
-                                            Color.Black.copy(alpha = 0.08f * (1f - animValue * 0.5f))
+                                            Color.Black.copy(alpha = 0.08f)
                                         )
                                     )
                                 )
@@ -239,44 +282,15 @@ internal fun <T> MiuixNavStackHost(
                     }
 
                     // Dim scrim over the previous page as the new page slides over it.
-                    if (isUnderlay && animValue > 0.001f) {
+                    if (isUnderlay) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color.Black.copy(alpha = NAV_DIM_MAX_ALPHA * animValue))
-                        )
-                    }
-                }
-            }
-        }
-
-        // Render the popping top page above the restored underlay while sliding out to the right.
-        if (dir == MiuixNavDirection.POP && popping != null) {
-            key(popping.id) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            translationX = widthPx * (1f - animValue)
-                        }
-                        .blockBehindInput()
-                ) {
-                    content(popping.route)
-
-                    if (animValue > 0.001f) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .width(12.dp)
-                                .graphicsLayer { translationX = -size.width }
-                                .background(
-                                    Brush.horizontalGradient(
-                                        colors = listOf(
-                                            Color.Transparent,
-                                            Color.Black.copy(alpha = 0.08f * animValue)
-                                        )
-                                    )
-                                )
+                                .graphicsLayer {
+                                    val animValue = readProgress()
+                                    alpha = if (animValue > 0.001f) NAV_DIM_MAX_ALPHA * animValue else 0f
+                                }
+                                .background(Color.Black)
                         )
                     }
                 }
@@ -288,9 +302,14 @@ internal fun <T> MiuixNavStackHost(
 internal sealed interface MiuixSettingsRoute {
     data object Root : MiuixSettingsRoute
     data object ThemeSettings : MiuixSettingsRoute
+    data object DisplayInteraction : MiuixSettingsRoute
     data object DefaultPage : MiuixSettingsRoute
     data object HapticSettings : MiuixSettingsRoute
+    data object HyperIslandSettings : MiuixSettingsRoute
+    data object MultiLedgerSettings : MiuixSettingsRoute
+    data object DemoModeSettings : MiuixSettingsRoute
     data object CategorySettings : MiuixSettingsRoute
+    data object TagManagement : MiuixSettingsRoute
     data object BudgetManagement : MiuixSettingsRoute
     data object AutoAsset : MiuixSettingsRoute
     data object AssetCategorySettings : MiuixSettingsRoute

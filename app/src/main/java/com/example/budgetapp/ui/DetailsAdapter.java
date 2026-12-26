@@ -20,6 +20,7 @@ import com.example.budgetapp.util.AssetIconHelper;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -32,6 +33,7 @@ public class DetailsAdapter extends RecyclerView.Adapter<DetailsAdapter.ViewHold
     private List<Transaction> transactions = new ArrayList<>();
     private Map<Integer, AssetAccount> assetMap = new HashMap<>();
     private OnTransactionClickListener listener;
+    private OnTransactionCardClickListener cardClickListener;
     private OnTransactionClickListener longClickListener;
 
     private final SimpleDateFormat displayFormat = new SimpleDateFormat("MM月dd日 EEEE", Locale.CHINA);
@@ -42,8 +44,16 @@ public class DetailsAdapter extends RecyclerView.Adapter<DetailsAdapter.ViewHold
         void onTransactionClick(Transaction transaction);
     }
 
+    public interface OnTransactionCardClickListener {
+        void onTransactionCardClick(Transaction transaction, View cardView);
+    }
+
     public void setOnTransactionClickListener(OnTransactionClickListener listener) {
         this.listener = listener;
+    }
+
+    public void setOnTransactionCardClickListener(OnTransactionCardClickListener listener) {
+        this.cardClickListener = listener;
     }
 
     public void setOnTransactionLongClickListener(OnTransactionClickListener listener) {
@@ -52,12 +62,30 @@ public class DetailsAdapter extends RecyclerView.Adapter<DetailsAdapter.ViewHold
 
     // 使用 DiffUtil 增量刷新，避免大数据量下 notifyDataSetChanged 整屏重建
     public void setTransactions(List<Transaction> newList) {
+        setTransactions(newList, false);
+    }
+
+    /**
+     * 切换周期/模式时可传 replaceAll=true 直接替换引用并轻量重绑可见项，避免主线程 DiffUtil 卡顿。
+     */
+    public void setTransactions(List<Transaction> newList, boolean replaceAll) {
         final List<Transaction> oldItems = this.transactions;
-        final List<Transaction> nextItems = newList == null ? new ArrayList<>() : new ArrayList<>(newList);
-        if (oldItems.isEmpty() || nextItems.isEmpty() || oldItems.size() > 800 || nextItems.size() > 800) {
+        final List<Transaction> nextItems = newList == null ? Collections.emptyList() : newList;
+        if (oldItems == nextItems) {
+            return;
+        }
+        if (replaceAll || oldItems.isEmpty() || nextItems.isEmpty() || oldItems.size() > 200 || nextItems.size() > 200) {
             this.transactions = nextItems;
             notifyDataSetChanged();
             return;
+        }
+        final String[] oldDays = new String[oldItems.size()];
+        for (int i = 0; i < oldItems.size(); i++) {
+            oldDays[i] = compareFormat.format(new Date(oldItems.get(i).date));
+        }
+        final String[] newDays = new String[nextItems.size()];
+        for (int i = 0; i < nextItems.size(); i++) {
+            newDays[i] = compareFormat.format(new Date(nextItems.get(i).date));
         }
         DiffUtil.DiffResult diff = DiffUtil.calculateDiff(new DiffUtil.Callback() {
             @Override
@@ -80,14 +108,17 @@ public class DetailsAdapter extends RecyclerView.Adapter<DetailsAdapter.ViewHold
                 Transaction o = oldItems.get(oldPos);
                 Transaction n = nextItems.get(newPos);
                 // 同组首尾位置变化也需要刷新圆角与日期头
-                boolean oTop = (oldPos == 0 || !compareFormat.format(new Date(o.date)).equals(compareFormat.format(new Date(oldItems.get(oldPos - 1).date))));
-                boolean nTop = (newPos == 0 || !compareFormat.format(new Date(n.date)).equals(compareFormat.format(new Date(nextItems.get(newPos - 1).date))));
-                boolean oBot = (oldPos == oldItems.size() - 1 || !compareFormat.format(new Date(o.date)).equals(compareFormat.format(new Date(oldItems.get(oldPos + 1).date))));
-                boolean nBot = (newPos == nextItems.size() - 1 || !compareFormat.format(new Date(n.date)).equals(compareFormat.format(new Date(nextItems.get(newPos + 1).date))));
+                boolean oTop = (oldPos == 0 || !oldDays[oldPos].equals(oldDays[oldPos - 1]));
+                boolean nTop = (newPos == 0 || !newDays[newPos].equals(newDays[newPos - 1]));
+                boolean oBot = (oldPos == oldItems.size() - 1 || !oldDays[oldPos].equals(oldDays[oldPos + 1]));
+                boolean nBot = (newPos == nextItems.size() - 1 || !newDays[newPos].equals(newDays[newPos + 1]));
                 return oTop == nTop && oBot == nBot
                         && o.date == n.date
                         && o.type == n.type
                         && Double.compare(o.amount, n.amount) == 0
+                        && o.reimburseStatus == n.reimburseStatus
+                        && Double.compare(o.reimbursedAmount, n.reimbursedAmount) == 0
+                        && TextUtils.equals(o.tags, n.tags)
                         && o.assetId == n.assetId
                         && o.isSettled == n.isSettled
                         && TextUtils.equals(o.category, n.category)
@@ -101,12 +132,27 @@ public class DetailsAdapter extends RecyclerView.Adapter<DetailsAdapter.ViewHold
         diff.dispatchUpdatesTo(this);
     }
 
+    private int lastAssetHash = 0;
+
     public void setAssets(List<AssetAccount> assets) {
+        int hash = 1;
+        if (assets != null) {
+            for (AssetAccount a : assets) {
+                hash = 31 * hash + a.id;
+                hash = 31 * hash + (a.name != null ? a.name.hashCode() : 0);
+            }
+        }
+        if (hash == lastAssetHash && (!assetMap.isEmpty() || assets == null || assets.isEmpty())) {
+            return;
+        }
+        lastAssetHash = hash;
         assetMap.clear();
         if (assets != null) {
             for (AssetAccount asset : assets) assetMap.put(asset.id, asset);
         }
-        notifyDataSetChanged();
+        if (!transactions.isEmpty()) {
+            notifyDataSetChanged();
+        }
     }
 
     private int dpToPx(Context context, int dp) {
@@ -255,7 +301,8 @@ public class DetailsAdapter extends RecyclerView.Adapter<DetailsAdapter.ViewHold
 
         // ================= 3. 数据绑定 =================
         String symbol = (current.currencySymbol != null && !current.currencySymbol.isEmpty()) ? current.currencySymbol : "¥";
-        String amountStr = String.format(Locale.CHINA, "%.2f", current.amount);
+        double shownAmount = (current.type == 0) ? current.getEffectiveAmount() : current.amount;
+        String amountStr = String.format(Locale.CHINA, "%.2f", shownAmount);
         String displayAmount = showCurrency ? (symbol + " " + amountStr) : amountStr;
 
         // 【周期记账】判断是否为未生效账单
@@ -300,7 +347,8 @@ public class DetailsAdapter extends RecyclerView.Adapter<DetailsAdapter.ViewHold
             
             // 设置金额颜色
             int amountColor = current.type == 2 ? R.color.app_blue
-                    : current.type == 1 ? R.color.income_red : R.color.expense_green;
+                    : current.type == 1 ? R.color.income_red
+                    : (current.hasReimbursement() && current.getEffectiveAmount() <= 0.004 ? R.color.text_secondary : R.color.expense_green);
             holder.tvAmount.setTextColor(com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(context, amountColor));
             
             // 恢复其他文字的正常颜色
@@ -312,7 +360,11 @@ public class DetailsAdapter extends RecyclerView.Adapter<DetailsAdapter.ViewHold
             
             // 设置点击事件
             holder.cardView.setOnClickListener(v -> {
-                if (listener != null) listener.onTransactionClick(current);
+                if (cardClickListener != null) {
+                    cardClickListener.onTransactionCardClick(current, holder.cardView);
+                } else if (listener != null) {
+                    listener.onTransactionClick(current);
+                }
             });
             holder.cardView.setOnLongClickListener(longClickListener == null ? null : v -> {
                 longClickListener.onTransactionClick(current);
@@ -322,17 +374,71 @@ public class DetailsAdapter extends RecyclerView.Adapter<DetailsAdapter.ViewHold
         }
 
         if (current.type == 2) {
-            holder.tvAmount.setText(displayAmount);
+            holder.tvAmount.setText("⇄ " + displayAmount);
         } else if (current.type == 1) {
             holder.tvAmount.setText("+" + displayAmount);
         } else {
-            holder.tvAmount.setText("-" + displayAmount);
+            holder.tvAmount.setText((current.hasReimbursement() && shownAmount <= 0.004) ? displayAmount : ("-" + displayAmount));
         }
 
         holder.tvDate.setText(current.category); // 注意原XML中ID是tv_detail_date，但存的是分类名
 
-        if (!TextUtils.isEmpty(current.subCategory)) {
-            holder.tvSubCategory.setText(current.subCategory);
+        String reimburseBadge = null;
+        int reimburseBadgeColor = 0;
+        if (current.type == 0 && current.reimburseStatus == Transaction.REIMBURSE_PENDING) {
+            reimburseBadge = current.hasReimbursement()
+                    ? String.format(Locale.CHINA, "待报销·已抵%.2f", current.reimbursedAmount)
+                    : "待报销";
+            reimburseBadgeColor = android.graphics.Color.parseColor("#FF9500");
+        } else if (current.hasReimbursement()) {
+            reimburseBadge = current.getEffectiveAmount() <= 0.004
+                    ? String.format(Locale.CHINA, "已报销·原%.2f", current.amount)
+                    : String.format(Locale.CHINA, "已抵%.2f·原%.2f", current.reimbursedAmount, current.amount);
+            reimburseBadgeColor = com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(context, R.color.app_blue);
+        }
+
+        String transferFeeBadge = (current.type == 2 && current.transferFee > 0.004)
+                ? String.format(Locale.CHINA, "手续费 %s%.2f", showCurrency ? symbol : "", current.transferFee)
+                : null;
+        java.util.List<String> tagList = com.example.budgetapp.util.TagManager.parseTags(current.tags);
+        if (!TextUtils.isEmpty(current.subCategory) || reimburseBadge != null || transferFeeBadge != null || !tagList.isEmpty()) {
+            android.text.SpannableStringBuilder ssb = new android.text.SpannableStringBuilder();
+            if (!TextUtils.isEmpty(current.subCategory)) {
+                ssb.append(current.subCategory);
+            }
+            if (transferFeeBadge != null) {
+                if (ssb.length() > 0) ssb.append(" · ");
+                int start = ssb.length();
+                ssb.append(transferFeeBadge);
+                if (!isUnsettled) {
+                    int feeColor = com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(context, R.color.app_blue);
+                    ssb.setSpan(new android.text.style.ForegroundColorSpan(feeColor), start, ssb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                }
+            }
+            if (!tagList.isEmpty()) {
+                int tagColor = com.example.budgetapp.miuix.MiuixViewStyler.resolveColor(context, R.color.app_blue);
+                int showCount = Math.min(2, tagList.size());
+                for (int i = 0; i < showCount; i++) {
+                    if (ssb.length() > 0) ssb.append(" ");
+                    int start = ssb.length();
+                    ssb.append("#").append(tagList.get(i));
+                    if (!isUnsettled) {
+                        ssb.setSpan(new android.text.style.ForegroundColorSpan(tagColor), start, ssb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    }
+                }
+                if (tagList.size() > 2) {
+                    ssb.append(" +").append(String.valueOf(tagList.size() - 2));
+                }
+            }
+            if (reimburseBadge != null) {
+                if (ssb.length() > 0) ssb.append(" · ");
+                int start = ssb.length();
+                ssb.append(reimburseBadge);
+                if (!isUnsettled) {
+                    ssb.setSpan(new android.text.style.ForegroundColorSpan(reimburseBadgeColor), start, ssb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                }
+            }
+            holder.tvSubCategory.setText(ssb);
             holder.tvSubCategory.setVisibility(View.VISIBLE);
         } else {
             holder.tvSubCategory.setVisibility(View.GONE);
@@ -362,6 +468,12 @@ public class DetailsAdapter extends RecyclerView.Adapter<DetailsAdapter.ViewHold
         }
 
         String assetName = assetAccount == null ? null : assetAccount.name;
+        AssetAccount targetAssetAccount = (current.type == 2 && current.targetAssetId > 0)
+                ? assetMap.get(current.targetAssetId)
+                : null;
+        if (assetName != null && targetAssetAccount != null && targetAssetAccount.name != null) {
+            assetName = assetName + " → " + targetAssetAccount.name;
+        }
         boolean hasRemarkOrPhoto = !TextUtils.isEmpty(current.remark) || !TextUtils.isEmpty(current.photoPath);
         int statusColor = hasRemarkOrPhoto ? context.getColor(R.color.expense_green) : context.getColor(R.color.income_red);
 

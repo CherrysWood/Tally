@@ -1,5 +1,6 @@
 package com.example.budgetapp.ui;
 
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -115,6 +116,33 @@ public class AiChatActivity extends AppCompatActivity {
     private ActivityResultLauncher<Intent> imagePickerLauncher;
     private ActivityResultLauncher<Intent> speechRecognizerLauncher;
     private ActivityResultLauncher<Intent> audioRecorderLauncher;
+    private com.example.budgetapp.miuix.CardTransformController cardTransformController;
+    private boolean isCardDismissing = false;
+
+    public static void startFromBounds(Context context, com.example.budgetapp.miuix.CardSourceBounds bounds) {
+        Intent intent = new Intent(context, AiChatActivity.class);
+        if (bounds != null) {
+            bounds.writeToIntent(intent);
+        }
+        context.startActivity(intent);
+        Context cur = context;
+        while (cur instanceof android.content.ContextWrapper && !(cur instanceof android.app.Activity)) {
+            cur = ((android.content.ContextWrapper) cur).getBaseContext();
+        }
+        if (cur instanceof android.app.Activity) {
+            com.example.budgetapp.miuix.CardSourceBounds.disableActivityTransition((android.app.Activity) cur, true);
+        }
+    }
+
+    @Override
+    public void finish() {
+        if (cardTransformController != null && !isCardDismissing) {
+            isCardDismissing = true;
+            cardTransformController.dismiss();
+            return;
+        }
+        super.finish();
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -127,6 +155,9 @@ public class AiChatActivity extends AppCompatActivity {
         aiClient.setConfig(aiConfig);
         ocrHelper = new ScreenshotOcrHelper();
         screenshotAutoSaveManager = new ScreenshotAutoSaveManager(this);
+        if (com.example.budgetapp.vector.VectorConfig.isEnabled(this)) {
+            com.example.budgetapp.vector.BgeEmbedder.get(this).warmUpAsync();
+        }
 
         layoutTopNav = findViewById(R.id.layout_top_nav);
         layoutBottomInput = findViewById(R.id.layout_bottom_input);
@@ -156,7 +187,7 @@ public class AiChatActivity extends AppCompatActivity {
         financeViewModel = new ViewModelProvider(this).get(FinanceViewModel.class);
         chatAdapter = new ChatAdapter();
         LinearLayoutManager layoutManager = new LinearLayoutManager(this);
-        layoutManager.setStackFromEnd(true);
+        layoutManager.setStackFromEnd(false);
         rvChat.setLayoutManager(layoutManager);
         rvChat.setAdapter(chatAdapter);
 
@@ -222,6 +253,15 @@ public class AiChatActivity extends AppCompatActivity {
             }
         });
         handleIncomingIntent(getIntent());
+        com.example.budgetapp.miuix.MiuixCardViewTransformHelper.wrapActivityContent(
+                this,
+                controller -> cardTransformController = controller,
+                () -> {
+                    isCardDismissing = true;
+                    AiChatActivity.super.finish();
+                    com.example.budgetapp.miuix.CardSourceBounds.disableActivityTransition(AiChatActivity.this, false);
+                }
+        );
     }
 
     private void startInternalRecording() {
@@ -486,9 +526,9 @@ public class AiChatActivity extends AppCompatActivity {
                 return;
             }
 
-            Bitmap scaledBitmap = scaleBitmap(bitmap, 1200);
+            Bitmap scaledBitmap = com.example.budgetapp.ai.BackgroundAiScreenshotHelper.prepareVisionScreenshot(bitmap);
             ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
-            scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 85, outputStream);
+            scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 75, outputStream);
 
             addMessage(ChatMessage.mine("请识别这张截图里的账单。", scaledBitmap));
             
@@ -578,10 +618,11 @@ public class AiChatActivity extends AppCompatActivity {
                     answer = "暂时没有查询到相关结果，请换个问法试试。";
                 }
                 final String finalAnswer = answer.trim();
+                final String historyAnswer = com.example.budgetapp.miuix.AiChatChartParser.stripChartBlocks(finalAnswer);
                 runOnUiThread(() -> {
                     isRefreshing = false;
                     notifyRefreshStateChanged();
-                    recentQaHistory.add(new String[]{question, finalAnswer});
+                    recentQaHistory.add(new String[]{question, historyAnswer});
                     while (recentQaHistory.size() > 4) {
                         recentQaHistory.remove(0);
                     }
@@ -756,6 +797,30 @@ public class AiChatActivity extends AppCompatActivity {
 
                 String aiCat = draft.category;
                 String aiSub = draft.subCategory;
+                // 区分 Tier 1（用户本机账单/强纠正）与 Tier 2（内置通用预训练种子）：
+                // Tier 1 永远优先于 AI；Tier 2 仅在 AI 未给出具体有效分类，或预训练库高置信命中（rawSim >= 0.78）时才覆盖，
+                // 避免小参数向量模型用弱匹配覆盖大模型的常识判断。
+                boolean aiHasConcreteCategory = aiCat != null && !aiCat.isEmpty()
+                        && validParents.contains(aiCat)
+                        && !"杂项".equals(aiCat) && !"其他".equals(aiCat) && !"待分类".equals(aiCat);
+                if (pred.fromSeedFallback && aiHasConcreteCategory && pred.rawSim < 0.78f) {
+                    // 若一级分类与 AI 一致且 AI 未细分二级，安全采用本地分类头给出的有效二级分类
+                    if (subEnabled && pred.category.equals(aiCat)
+                            && (aiSub == null || aiSub.isEmpty())
+                            && pred.subCategory != null && !pred.subCategory.isEmpty()) {
+                        List<String> validSubs = CategoryManager.getSubCategories(this, aiCat);
+                        if (validSubs != null && validSubs.contains(pred.subCategory)) {
+                            draft.subCategory = pred.subCategory;
+                            android.util.Log.i("AiChatActivity",
+                                    "Seed fallback filled subCategory for [" + queryText + "]: " + aiCat + "/" + pred.subCategory);
+                            continue;
+                        }
+                    }
+                    android.util.Log.d("AiChatActivity",
+                            "Seed fallback [" + pred + "] yielded to AI [" + aiCat + "/" + aiSub + "] for [" + queryText + "]");
+                    continue;
+                }
+
                 draft.category = pred.category;
 
                 if (subEnabled) {
@@ -890,10 +955,21 @@ public class AiChatActivity extends AppCompatActivity {
     }
 
     private void addDraftCardsReply(List<TransactionDraft> drafts, List<AssetAccount> assets, String intro) {
-        // 【新增】：检查是否开启了AI静默记账
+        // 【新增】：检查是否开启了AI静默记账 & AA 账本半静默接管（方案 2）
         boolean isSilentAiRecordingEnabled = AiConfig.isSilentAiRecordingEnabled(this);
-        
-        if (isSilentAiRecordingEnabled) {
+        long aaTakeoverLedgerId = com.example.budgetapp.aa.AaQuickRecordHelper.getTakeoverLedgerId(this);
+        boolean hasExpenseDraft = false;
+        if (drafts != null) {
+            for (TransactionDraft d : drafts) {
+                if (d != null && !d.isTransfer && d.type == 0) {
+                    hasExpenseDraft = true;
+                    break;
+                }
+            }
+        }
+        boolean aaSemiSilentOverride = aaTakeoverLedgerId > 0L && hasExpenseDraft;
+
+        if (isSilentAiRecordingEnabled && !aaSemiSilentOverride) {
             // 静默记账模式：直接保存所有账单，然后显示已保存的卡片
             List<DraftCardModel> savedModels = new ArrayList<>();
             int savedCount = 0;
@@ -907,22 +983,30 @@ public class AiChatActivity extends AppCompatActivity {
                 // 直接保存
                 boolean saved = false;
                 if (draft.isTransfer) {
-                    // 转账逻辑
-                    if (draft.fromAssetId > 0 && draft.toAssetId > 0) {
-                        AssetAccount fromAccount = null;
-                        AssetAccount toAccount = null;
-                        for (AssetAccount asset : assets) {
-                            if (asset.id == draft.fromAssetId) fromAccount = asset;
-                            if (asset.id == draft.toAssetId) toAccount = asset;
-                        }
-                        if (fromAccount != null && toAccount != null) {
-                            financeViewModel.transferAsset(fromAccount, toAccount, draft.amount, draft.discount, draft.note);
+                    // 转账逻辑：有优惠且无手续费走 transferAsset（含还款优惠逻辑），否则走统一双向同步入账（保留手续费/截图/时间）
+                    if (draft.fromAssetId > 0 && draft.toAssetId > 0 && draft.fromAssetId != draft.toAssetId) {
+                        if (draft.discount > 0 && draft.transferFee <= 0) {
+                            AssetAccount fromAccount = null;
+                            AssetAccount toAccount = null;
+                            for (AssetAccount asset : assets) {
+                                if (asset.id == draft.fromAssetId) fromAccount = asset;
+                                if (asset.id == draft.toAssetId) toAccount = asset;
+                            }
+                            if (fromAccount != null && toAccount != null) {
+                                financeViewModel.transferAsset(fromAccount, toAccount, draft.amount, draft.discount, draft.note);
+                                saved = true;
+                                savedCount++;
+                            }
+                        } else {
+                            draft.ledgerId = 0L;
+                            financeViewModel.addTransactionWithAssetSync(draft.toTransaction());
                             saved = true;
                             savedCount++;
                         }
                     }
                 } else {
-                    // 普通记账
+                    // 普通记账（静默记账按规范固定写入默认账本：ledgerId=0 由 ViewModel 兜底写入默认账本）
+                    draft.ledgerId = 0L;
                     financeViewModel.addTransactionWithAssetSync(draft.toTransaction());
                     saved = true;
                     savedCount++;
@@ -956,12 +1040,21 @@ public class AiChatActivity extends AppCompatActivity {
             return;
         }
         
-        // 原有逻辑：显示卡片让用户确认
+        // 原有逻辑：显示卡片让用户确认（预选当前浏览账本，总账本回退默认账本）
+        List<com.example.budgetapp.database.LedgerEntity> currentLedgers = financeViewModel.getAllLedgers().getValue();
+        long defaultTargetLedgerId = com.example.budgetapp.util.LedgerManager.resolveInAppDefaultTargetLedgerId(this, currentLedgers);
         List<DraftCardModel> models = new ArrayList<>();
         for (TransactionDraft draft : drafts) {
             // 为所有 draft 设置相同的 photoPath（如果有截图）
             if (currentScreenshotPath != null && !currentScreenshotPath.isEmpty()) {
                 draft.photoPath = currentScreenshotPath;
+            }
+            if (draft.ledgerId <= 0L) {
+                if (!draft.isTransfer && draft.type == 0 && aaTakeoverLedgerId > 0L) {
+                    draft.ledgerId = aaTakeoverLedgerId;
+                } else {
+                    draft.ledgerId = defaultTargetLedgerId;
+                }
             }
             models.add(new DraftCardModel(draft));
         }
@@ -1181,7 +1274,11 @@ public class AiChatActivity extends AppCompatActivity {
     }
 
     private String getTypeLabel(int type) {
-        return type == 1 ? "收入" : "支出";
+        if (type == 1) return "收入";
+        if (type == 2) return "转账";
+        if (type == 3) return "借入";
+        if (type == 4) return "借出";
+        return "支出";
     }
 
     private String getAssetName(List<AssetAccount> assets, int assetId) {
@@ -1260,17 +1357,16 @@ public class AiChatActivity extends AppCompatActivity {
         public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
             LayoutInflater inflater = LayoutInflater.from(parent.getContext());
             if (viewType == TYPE_AI_PRESETS) {
-                com.google.android.material.chip.ChipGroup chipGroup = new com.google.android.material.chip.ChipGroup(parent.getContext());
+                LinearLayout cardContainer = new LinearLayout(parent.getContext());
+                cardContainer.setOrientation(LinearLayout.VERTICAL);
                 RecyclerView.LayoutParams lp = new RecyclerView.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
                 );
                 float d = parent.getResources().getDisplayMetrics().density;
-                lp.setMargins((int) (4 * d), (int) (2 * d), (int) (24 * d), (int) (10 * d));
-                chipGroup.setLayoutParams(lp);
-                chipGroup.setChipSpacingHorizontal((int) (8 * d));
-                chipGroup.setChipSpacingVertical((int) (6 * d));
-                return new PresetQuestionsViewHolder(chipGroup);
+                lp.setMargins((int) (4 * d), (int) (6 * d), (int) (4 * d), (int) (12 * d));
+                cardContainer.setLayoutParams(lp);
+                return new PresetQuestionsViewHolder(cardContainer);
             }
             if (viewType == TYPE_MINE) {
                 View v = inflater.inflate(R.layout.item_chat_message_mine, parent, false);
@@ -1307,22 +1403,20 @@ public class AiChatActivity extends AppCompatActivity {
     }
 
     private class PresetQuestionsViewHolder extends RecyclerView.ViewHolder {
-        private final com.google.android.material.chip.ChipGroup chipGroup;
+        private final LinearLayout cardContainer;
 
-        PresetQuestionsViewHolder(@NonNull com.google.android.material.chip.ChipGroup group) {
-            super(group);
-            this.chipGroup = group;
+        PresetQuestionsViewHolder(@NonNull LinearLayout container) {
+            super(container);
+            this.cardContainer = container;
         }
 
         void bind(List<String> questions) {
-            chipGroup.removeAllViews();
-            if (questions == null) return;
-            android.content.Context ctx = chipGroup.getContext();
+            cardContainer.removeAllViews();
+            if (questions == null || questions.isEmpty()) return;
+            android.content.Context ctx = cardContainer.getContext();
             boolean isMiuix = com.example.budgetapp.util.ThemeConfig.isMiuixMode(ctx);
             float d = ctx.getResources().getDisplayMetrics().density;
-            int padH = Math.round(13f * d);
-            int padV = Math.round(7.5f * d);
-            float radiusPx = 18f * d;
+            float cardRadiusPx = 18f * d;
 
             com.example.budgetapp.miuix.MiuixViewStyler.Palette pal = isMiuix
                     ? com.example.budgetapp.miuix.MiuixViewStyler.resolvePalette(ctx)
@@ -1330,58 +1424,133 @@ public class AiChatActivity extends AppCompatActivity {
             int textColor = isMiuix
                     ? pal.getOnSurface()
                     : androidx.core.content.ContextCompat.getColor(ctx, R.color.text_primary);
+            int subTextColor = isMiuix
+                    ? pal.getOnSurfaceSecondary()
+                    : androidx.core.content.ContextCompat.getColor(ctx, R.color.text_secondary);
+            int primaryColor = isMiuix
+                    ? pal.getPrimary()
+                    : androidx.core.content.ContextCompat.getColor(ctx, R.color.app_blue);
+            int dividerColor = isMiuix
+                    ? androidx.core.graphics.ColorUtils.setAlphaComponent(pal.getOnSurface(), pal.isDark() ? 26 : 16)
+                    : androidx.core.content.ContextCompat.getColor(ctx, R.color.divider);
             int rippleColor = isMiuix
-                    ? androidx.core.graphics.ColorUtils.setAlphaComponent(pal.getOnSurface(), pal.isDark() ? 36 : 24)
-                    : androidx.core.graphics.ColorUtils.setAlphaComponent(textColor, 20);
+                    ? androidx.core.graphics.ColorUtils.setAlphaComponent(pal.getOnSurface(), pal.isDark() ? 32 : 18)
+                    : androidx.core.graphics.ColorUtils.setAlphaComponent(textColor, 18);
 
-            for (String q : questions) {
-                TextView pill = new TextView(ctx);
-                pill.setText(q);
-                pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-                pill.setTextColor(textColor);
-                pill.setPadding(padH, padV, padH, padV);
-                pill.setClickable(true);
-                pill.setFocusable(true);
+            // 统一 Miuix 分组圆角卡片底（自定义壁纸下自动启用磨砂毛玻璃）
+            if (isMiuix && pal.isCustomBgActive()) {
+                cardContainer.setBackground(com.example.budgetapp.miuix.MiuixWallpaperGlass.INSTANCE.createUniformGlassDrawable(
+                        cardContainer,
+                        pal,
+                        18f,
+                        true,
+                        pal.isDark() ? 132 : 162
+                ));
+            } else {
+                android.graphics.drawable.GradientDrawable cardBg = new android.graphics.drawable.GradientDrawable();
+                cardBg.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+                cardBg.setCornerRadius(cardRadiusPx);
+                cardBg.setColor(isMiuix
+                        ? pal.getCardSurface()
+                        : androidx.core.content.ContextCompat.getColor(ctx, R.color.white));
+                cardContainer.setBackground(cardBg);
+            }
+            cardContainer.setClipToOutline(true);
+            cardContainer.setPadding(0, Math.round(12f * d), 0, Math.round(4f * d));
 
-                android.graphics.drawable.Drawable baseBg;
-                if (isMiuix && pal.isCustomBgActive()) {
-                    baseBg = com.example.budgetapp.miuix.MiuixWallpaperGlass.INSTANCE.createUniformGlassDrawable(
-                            pill,
-                            pal,
-                            18f,
-                            true,
-                            pal.isDark() ? 126 : 156
-                    );
-                } else {
-                    android.graphics.drawable.GradientDrawable gd = new android.graphics.drawable.GradientDrawable();
-                    gd.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
-                    gd.setCornerRadius(radiusPx);
-                    if (isMiuix) {
-                        gd.setColor(pal.getCardSurface());
-                        gd.setStroke(Math.max(1, Math.round(0.8f * d)), pal.getOutline());
-                    } else {
-                        gd.setColor(androidx.core.content.ContextCompat.getColor(ctx, R.color.white));
-                        gd.setStroke(Math.max(1, Math.round(0.8f * d)),
-                                androidx.core.content.ContextCompat.getColor(ctx, R.color.divider));
-                    }
-                    baseBg = gd;
-                }
+            // 卡片顶部小标题行：「你可以这样问我」 + 「点击即问」
+            LinearLayout headerRow = new LinearLayout(ctx);
+            headerRow.setOrientation(LinearLayout.HORIZONTAL);
+            headerRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            headerRow.setPadding(Math.round(16f * d), 0, Math.round(16f * d), Math.round(8f * d));
 
-                android.graphics.drawable.GradientDrawable mask = new android.graphics.drawable.GradientDrawable();
-                mask.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
-                mask.setCornerRadius(radiusPx);
-                mask.setColor(Color.WHITE);
-                pill.setBackground(new android.graphics.drawable.RippleDrawable(
-                        android.content.res.ColorStateList.valueOf(rippleColor), baseBg, mask));
+            TextView tvHeader = new TextView(ctx);
+            tvHeader.setText("你可以这样问我");
+            tvHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            tvHeader.setTextColor(subTextColor);
+            tvHeader.setTypeface(null, android.graphics.Typeface.BOLD);
+            LinearLayout.LayoutParams headerTitleLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            headerRow.addView(tvHeader, headerTitleLp);
 
-                pill.setOnClickListener(v -> {
+            TextView tvHint = new TextView(ctx);
+            tvHint.setText("点击即问");
+            tvHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            tvHint.setTextColor(androidx.core.graphics.ColorUtils.setAlphaComponent(primaryColor, 210));
+            headerRow.addView(tvHint);
+
+            cardContainer.addView(headerRow);
+
+            // 分组列表项（每行整宽可点击 + 细分割线 + 右侧轻箭头）
+            int rowPadH = Math.round(16f * d);
+            int rowPadV = Math.round(12.5f * d);
+            int dotSize = Math.round(6f * d);
+
+            for (int i = 0; i < questions.size(); i++) {
+                final String q = questions.get(i);
+
+                LinearLayout row = new LinearLayout(ctx);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                row.setPadding(rowPadH, rowPadV, rowPadH, rowPadV);
+                row.setClickable(true);
+                row.setFocusable(true);
+
+                android.graphics.drawable.ColorDrawable mask = new android.graphics.drawable.ColorDrawable(Color.WHITE);
+                row.setBackground(new android.graphics.drawable.RippleDrawable(
+                        android.content.res.ColorStateList.valueOf(rippleColor), null, mask));
+
+                // 左侧主题蓝小圆点指示
+                View dot = new View(ctx);
+                android.graphics.drawable.GradientDrawable dotBg = new android.graphics.drawable.GradientDrawable();
+                dotBg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+                dotBg.setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(primaryColor, 185));
+                dot.setBackground(dotBg);
+                LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dotSize, dotSize);
+                dotLp.setMarginEnd(Math.round(11f * d));
+                row.addView(dot, dotLp);
+
+                // 问题正文
+                TextView tvQuestion = new TextView(ctx);
+                tvQuestion.setText(q);
+                tvQuestion.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+                tvQuestion.setTextColor(textColor);
+                tvQuestion.setMaxLines(1);
+                tvQuestion.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                row.addView(tvQuestion, qLp);
+
+                // 右侧轻箭头
+                TextView tvArrow = new TextView(ctx);
+                tvArrow.setText("›");
+                tvArrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+                tvArrow.setTextColor(androidx.core.graphics.ColorUtils.setAlphaComponent(subTextColor, 145));
+                LinearLayout.LayoutParams arrowLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                arrowLp.setMarginStart(Math.round(8f * d));
+                row.addView(tvArrow, arrowLp);
+
+                row.setOnClickListener(v -> {
                     com.example.budgetapp.util.HapticUtils.tap(v);
                     removePresetQuestionsIfPresent();
                     addMessage(ChatMessage.mine(q, null));
                     int statusIndex = addMessage(ChatMessage.aiText("正在查询本机账本..."));
                     processLedgerQuery(q, statusIndex, false);
                 });
-                chipGroup.addView(pill);
+
+                cardContainer.addView(row, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                if (i < questions.size() - 1) {
+                    View divider = new View(ctx);
+                    divider.setBackgroundColor(dividerColor);
+                    LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Math.round(0.6f * d)));
+                    divLp.setMarginStart(Math.round(33f * d));
+                    divLp.setMarginEnd(rowPadH);
+                    cardContainer.addView(divider, divLp);
+                }
             }
         }
     }
@@ -1390,20 +1559,32 @@ public class AiChatActivity extends AppCompatActivity {
         private final TextView tvContent;
         private final ImageView ivImage;
         private final ImageButton btnRefresh;
+        private final ViewGroup layoutChartContainer;
 
         TextMessageViewHolder(@NonNull View itemView) {
             super(itemView);
             tvContent = itemView.findViewById(R.id.tv_chat_text);
             ivImage = itemView.findViewById(R.id.iv_chat_image);
             btnRefresh = itemView.findViewById(R.id.btn_refresh);
+            layoutChartContainer = itemView.findViewById(R.id.layout_ai_chart_container);
         }
 
         void bind(ChatMessage message) {
             if (message.isMine) {
+                tvContent.setVisibility(View.VISIBLE);
                 tvContent.setText(message.content);
+                com.example.budgetapp.miuix.AiChatChartHost.bindCharts(layoutChartContainer, null);
             } else {
-                tvContent.setText(com.example.budgetapp.util.MarkdownTextRenderer.render(
-                        tvContent.getContext(), message.content));
+                com.example.budgetapp.miuix.ParsedAiMessage parsed =
+                        com.example.budgetapp.miuix.AiChatChartParser.parse(message.content);
+                if (parsed.getDisplayText().isEmpty() && !parsed.getCharts().isEmpty()) {
+                    tvContent.setVisibility(View.GONE);
+                } else {
+                    tvContent.setVisibility(View.VISIBLE);
+                    tvContent.setText(com.example.budgetapp.util.MarkdownTextRenderer.render(
+                            tvContent.getContext(), parsed.getDisplayText()));
+                }
+                com.example.budgetapp.miuix.AiChatChartHost.bindCharts(layoutChartContainer, parsed.getCharts());
             }
             if (message.image != null) {
                 ivImage.setVisibility(View.VISIBLE);
@@ -1495,6 +1676,10 @@ public class AiChatActivity extends AppCompatActivity {
         private final RecyclerView rvCategory;
         private final EditText etAmount;
         private final Spinner spAsset;
+        private final View layoutAiTransfer;
+        private final Spinner spTransferFrom;
+        private final Spinner spTransferTo;
+        private final EditText etTransferFee;
         private final EditText etNote;
         private final CheckBox cbExcludeBudget;
 
@@ -1503,6 +1688,7 @@ public class AiChatActivity extends AppCompatActivity {
 
         private final List<AssetAccount> selectableAssets = new ArrayList<>();
         private CategoryAdapter categoryAdapter;
+        private com.example.budgetapp.util.LedgerSpinnerHelper.Binding ledgerBinding;
 
         private String currentSelectedCategory = "其他";
         private String currentSelectedSubCategory = "";
@@ -1527,6 +1713,10 @@ public class AiChatActivity extends AppCompatActivity {
             rvCategory = root.findViewById(R.id.rv_category);
             etAmount = root.findViewById(R.id.et_amount);
             spAsset = root.findViewById(R.id.sp_asset);
+            layoutAiTransfer = root.findViewById(R.id.layout_ai_transfer);
+            spTransferFrom = root.findViewById(R.id.sp_transfer_from);
+            spTransferTo = root.findViewById(R.id.sp_transfer_to);
+            etTransferFee = root.findViewById(R.id.et_transfer_fee);
             etNote = root.findViewById(R.id.et_note);
             cbExcludeBudget = root.findViewById(R.id.cb_exclude_budget);
 
@@ -1559,10 +1749,18 @@ public class AiChatActivity extends AppCompatActivity {
             // 1. 设置类型单选栏
             if (rgType != null) {
                 rgType.setOnCheckedChangeListener((group, checkedId) -> {
+                    boolean isTransfer = (checkedId == R.id.rb_transfer);
+                    if (rvCategory != null) rvCategory.setVisibility(isTransfer ? View.GONE : View.VISIBLE);
+                    if (spAsset != null) spAsset.setVisibility(isTransfer ? View.GONE : View.VISIBLE);
+                    if (cbExcludeBudget != null) cbExcludeBudget.setVisibility(isTransfer ? View.GONE : View.VISIBLE);
+                    if (layoutAiTransfer != null) layoutAiTransfer.setVisibility(isTransfer ? View.VISIBLE : View.GONE);
+                    if (etNote != null) etNote.setHint(isTransfer ? "转账备注（可选）" : "添加备注");
+                    if (isTransfer) return;
+
                     int type = 0; // 默认支出
                     if (checkedId == R.id.rb_income) type = 1;
-                    else if (checkedId == R.id.rb_liability) type = 2;
-                    else if (checkedId == R.id.rb_lend) type = 3;
+                    else if (checkedId == R.id.rb_liability) type = 3;
+                    else if (checkedId == R.id.rb_lend) type = 4;
                     updateCategoryAdapter(type, currentSelectedCategory, "");
                 });
             }
@@ -1610,45 +1808,78 @@ public class AiChatActivity extends AppCompatActivity {
             assetAdapter.addAll(selectableAssets);
             spAsset.setAdapter(assetAdapter);
             com.example.budgetapp.util.AssetSpinnerAdapter.limitDropDownHeight(spAsset);
+
+            if (spTransferFrom != null && spTransferTo != null) {
+                com.example.budgetapp.util.AssetSpinnerAdapter fromAdapter = new com.example.budgetapp.util.AssetSpinnerAdapter(AiChatActivity.this);
+                fromAdapter.addAll(assets);
+                spTransferFrom.setAdapter(fromAdapter);
+                com.example.budgetapp.util.AssetSpinnerAdapter.limitDropDownHeight(spTransferFrom);
+
+                com.example.budgetapp.util.AssetSpinnerAdapter toAdapter = new com.example.budgetapp.util.AssetSpinnerAdapter(AiChatActivity.this);
+                toAdapter.addAll(assets);
+                spTransferTo.setAdapter(toAdapter);
+                com.example.budgetapp.util.AssetSpinnerAdapter.limitDropDownHeight(spTransferTo);
+            }
+            if (ledgerBinding == null && !model.draft.isTransfer) {
+                ledgerBinding = com.example.budgetapp.util.LedgerSpinnerHelper.attachAboveAnchor(
+                        AiChatActivity.this,
+                        getApplicationContext(),
+                        spAsset,
+                        true,
+                        model.draft.ledgerId
+                );
+            }
             etAmount.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         }
 
         private void fillForm(TransactionDraft draft) {
-            // 转账类型特殊处理
-            if (draft.isTransfer) {
-                // 隐藏普通记账的UI元素
-                rgType.setVisibility(View.GONE);
-                rvCategory.setVisibility(View.GONE);
-                spAsset.setVisibility(View.GONE);
-                cbExcludeBudget.setVisibility(View.GONE);
-                
-                // 显示金额和备注
-                etAmount.setText(String.format(Locale.getDefault(), "%.2f", draft.amount));
-                etNote.setText(draft.note == null ? "" : draft.note);
-                etNote.setHint("转账备注（可选）");
-                
-                // TODO: 添加转出/转入资产选择器
-                // 暂时在备注中显示提示
-                if (draft.note == null || draft.note.isEmpty()) {
-                    etNote.setText(draft.fromAsset + " -> " + draft.toAsset);
-                }
-                
-                return;
-            }
-            
-            // 普通记账逻辑
             rgType.setVisibility(View.VISIBLE);
-            rvCategory.setVisibility(View.VISIBLE);
-            spAsset.setVisibility(View.VISIBLE);
-            cbExcludeBudget.setVisibility(View.VISIBLE);
-            etNote.setHint("添加备注");
-            
-            if (draft.type == 1) rgType.check(R.id.rb_income);
-            else rgType.check(R.id.rb_expense);
-
             etAmount.setText(String.format(Locale.getDefault(), "%.2f", draft.amount));
             etNote.setText(draft.note == null ? "" : draft.note);
             cbExcludeBudget.setChecked(draft.excludeFromBudget);
+
+            if (spTransferFrom != null && spTransferTo != null && !assets.isEmpty()) {
+                int fIdx = 0;
+                for (int i = 0; i < assets.size(); i++) {
+                    if (assets.get(i).id == draft.fromAssetId) { fIdx = i; break; }
+                }
+                int tIdx = assets.size() > 1 ? (fIdx == 0 ? 1 : 0) : 0;
+                if (draft.toAssetId > 0) {
+                    for (int i = 0; i < assets.size(); i++) {
+                        if (assets.get(i).id == draft.toAssetId) { tIdx = i; break; }
+                    }
+                }
+                spTransferFrom.setSelection(fIdx, false);
+                spTransferTo.setSelection(tIdx, false);
+            }
+            if (etTransferFee != null) {
+                etTransferFee.setText(draft.transferFee > 0 ? String.format(Locale.getDefault(), "%.2f", draft.transferFee) : "");
+            }
+
+            if (draft.isTransfer || draft.type == 2) {
+                rgType.check(R.id.rb_transfer);
+                rvCategory.setVisibility(View.GONE);
+                spAsset.setVisibility(View.GONE);
+                cbExcludeBudget.setVisibility(View.GONE);
+                if (layoutAiTransfer != null) layoutAiTransfer.setVisibility(View.VISIBLE);
+                etNote.setHint("转账备注（可选）");
+                if ((draft.note == null || draft.note.isEmpty()) && draft.fromAsset != null && draft.toAsset != null) {
+                    etNote.setText(draft.fromAsset + " → " + draft.toAsset);
+                }
+                return;
+            }
+
+            // 普通记账逻辑
+            rvCategory.setVisibility(View.VISIBLE);
+            spAsset.setVisibility(View.VISIBLE);
+            cbExcludeBudget.setVisibility(View.VISIBLE);
+            if (layoutAiTransfer != null) layoutAiTransfer.setVisibility(View.GONE);
+            etNote.setHint("添加备注");
+
+            if (draft.type == 1) rgType.check(R.id.rb_income);
+            else if (draft.type == 3) rgType.check(R.id.rb_liability);
+            else if (draft.type == 4) rgType.check(R.id.rb_lend);
+            else rgType.check(R.id.rb_expense);
 
             currentSelectedCategory = draft.category;
             currentSelectedSubCategory = draft.subCategory;
@@ -1761,11 +1992,14 @@ public class AiChatActivity extends AppCompatActivity {
             
             // 转账类型特殊显示
             if (draft.isTransfer) {
-                tvTitle.setText("转账 " + draft.currencySymbol + String.format(Locale.getDefault(), "%.2f", draft.amount));
+                tvTitle.setText("⇄ 转账 " + draft.currencySymbol + String.format(Locale.getDefault(), "%.2f", draft.amount));
                 
                 StringBuilder detailBuilder = new StringBuilder();
                 detailBuilder.append("转出: ").append(getAssetName(assets, draft.fromAssetId));
                 detailBuilder.append("\n转入: ").append(getAssetName(assets, draft.toAssetId));
+                if (draft.transferFee > 0) {
+                    detailBuilder.append("\n手续费: ").append(draft.currencySymbol).append(String.format(Locale.getDefault(), "%.2f", draft.transferFee));
+                }
                 if (draft.discount > 0) {
                     detailBuilder.append("\n优惠: ").append(draft.currencySymbol).append(String.format(Locale.getDefault(), "%.2f", draft.discount));
                 }
@@ -1784,7 +2018,21 @@ public class AiChatActivity extends AppCompatActivity {
 
                 StringBuilder detailBuilder = new StringBuilder();
                 detailBuilder.append("分类: ").append(categoryLine);
+                if ((draft.type == 3 || draft.type == 4) && draft.targetObject != null && !draft.targetObject.trim().isEmpty()) {
+                    detailBuilder.append("\n对象: ").append(draft.targetObject.trim());
+                }
                 detailBuilder.append("\n资产: ").append(getAssetName(assets, draft.assetId));
+                if (draft.tags != null && !draft.tags.trim().isEmpty()) {
+                    java.util.List<String> tagList = com.example.budgetapp.util.TagManager.parseTags(draft.tags);
+                    if (!tagList.isEmpty()) {
+                        StringBuilder tagSb = new StringBuilder();
+                        for (int i = 0; i < tagList.size(); i++) {
+                            if (i > 0) tagSb.append(" ");
+                            tagSb.append("#").append(tagList.get(i));
+                        }
+                        detailBuilder.append("\n标签: ").append(tagSb);
+                    }
+                }
                 if (draft.note != null && !draft.note.trim().isEmpty()) {
                     detailBuilder.append("\n备注: ").append(draft.note.trim());
                 }
@@ -1829,13 +2077,17 @@ public class AiChatActivity extends AppCompatActivity {
 
             // 判断是否为转账
             if (updatedDraft.isTransfer) {
-                // 转账逻辑：调用 transferAsset
                 if (updatedDraft.fromAssetId <= 0 || updatedDraft.toAssetId <= 0) {
                     Toast.makeText(AiChatActivity.this, "转账需要指定转出和转入资产。", Toast.LENGTH_SHORT).show();
                     model.saved = false;
                     return;
                 }
-                
+                if (updatedDraft.fromAssetId == updatedDraft.toAssetId) {
+                    Toast.makeText(AiChatActivity.this, "转出和转入账户不能相同。", Toast.LENGTH_SHORT).show();
+                    model.saved = false;
+                    return;
+                }
+
                 // 查找转出和转入资产对象
                 AssetAccount fromAccount = null;
                 AssetAccount toAccount = null;
@@ -1847,22 +2099,59 @@ public class AiChatActivity extends AppCompatActivity {
                         toAccount = asset;
                     }
                 }
-                
+
                 if (fromAccount == null || toAccount == null) {
                     Toast.makeText(AiChatActivity.this, "找不到对应的资产账户。", Toast.LENGTH_SHORT).show();
                     model.saved = false;
                     return;
                 }
-                
-                // 执行转账
-                financeViewModel.transferAsset(fromAccount, toAccount, updatedDraft.amount, updatedDraft.discount, updatedDraft.note);
-                Toast.makeText(AiChatActivity.this, "转账已完成。", Toast.LENGTH_SHORT).show();
-            } else {
-                // 普通记账逻辑：调用带有资产同步逻辑的方法
-                financeViewModel.addTransactionWithAssetSync(updatedDraft.toTransaction());
+
+                if (updatedDraft.discount > 0 && updatedDraft.transferFee <= 0) {
+                    financeViewModel.transferAsset(fromAccount, toAccount, updatedDraft.amount, updatedDraft.discount, updatedDraft.note);
+                } else {
+                    financeViewModel.addTransactionWithAssetSync(updatedDraft.toTransaction());
+                }
                 com.example.budgetapp.util.BookkeepingToastHelper.show(
-                        AiChatActivity.this, "AI对话记账", updatedDraft.type, updatedDraft.amount,
-                        updatedDraft.category, updatedDraft.subCategory, updatedDraft.note);
+                        AiChatActivity.this, "AI对话记账", 2, updatedDraft.amount,
+                        "资产互转", "", updatedDraft.note);
+            } else {
+                // 普通记账逻辑：若选中 AA 账本则分流至 AA 快捷入账（默认自己买单 + 全员均摊）
+                boolean isAaSelected = ledgerBinding != null && ledgerBinding.isSelectedAaLedger();
+                if (isAaSelected && updatedDraft.type != 0) {
+                    Toast.makeText(AiChatActivity.this, "AA 账本仅支持记录支出，请切换为支出或普通账本。", Toast.LENGTH_SHORT).show();
+                    model.saved = false;
+                    return;
+                }
+                if (isAaSelected) {
+                    final long aaLedgerId = updatedDraft.ledgerId;
+                    final double aaAmount = updatedDraft.amount;
+                    final String aaCat = updatedDraft.category;
+                    final String aaSub = updatedDraft.subCategory;
+                    final String aaNote = updatedDraft.note;
+                    final long aaDate = updatedDraft.date;
+                    final Context appCtx = getApplicationContext();
+                    AppDatabase.databaseWriteExecutor.execute(() -> {
+                        com.example.budgetapp.aa.AaQuickRecordHelper.QuickAaInsertResult res =
+                                com.example.budgetapp.aa.AaQuickRecordHelper.insertQuickAaExpenseSync(
+                                        appCtx, aaLedgerId, aaAmount, aaCat, aaSub, aaNote, aaNote, aaDate
+                                );
+                        runOnUiThread(() -> {
+                            if (res != null) {
+                                String tip = String.format(
+                                        Locale.CHINA,
+                                        "[AA·%s] 已记入 %.2f（%s买单·%d人均摊）",
+                                        res.getLedgerName(), aaAmount, res.getPayerName(), res.getMemberCount()
+                                );
+                                Toast.makeText(AiChatActivity.this, tip, Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                    });
+                } else {
+                    financeViewModel.addTransactionWithAssetSync(updatedDraft.toTransaction());
+                    com.example.budgetapp.util.BookkeepingToastHelper.show(
+                            AiChatActivity.this, "AI对话记账", updatedDraft.type, updatedDraft.amount,
+                            updatedDraft.category, updatedDraft.subCategory, updatedDraft.note);
+                }
             }
 
             bindSummary();
@@ -1885,20 +2174,51 @@ public class AiChatActivity extends AppCompatActivity {
             }
 
             TransactionDraft draft = model.draft;
-            
-            // 转账类型：保持原有的转账信息
-            if (draft.isTransfer) {
+            int checkedId = rgType != null ? rgType.getCheckedRadioButtonId() : -1;
+            boolean isTransferChecked = (checkedId == R.id.rb_transfer);
+
+            if (isTransferChecked) {
+                draft.isTransfer = true;
+                draft.type = 2;
+                draft.category = "资产互转";
+                draft.subCategory = "";
                 draft.amount = amount;
                 draft.note = etNote.getText().toString().trim();
-                // 保持 fromAssetId, toAssetId, discount 等字段不变
+                draft.currencySymbol = getCurrencySymbol();
+                if (draft.date <= 0L) draft.date = System.currentTimeMillis();
+                if (spTransferFrom != null && spTransferTo != null && !assets.isEmpty()) {
+                    int fPos = spTransferFrom.getSelectedItemPosition();
+                    int tPos = spTransferTo.getSelectedItemPosition();
+                    if (fPos >= 0 && fPos < assets.size()) {
+                        draft.fromAssetId = assets.get(fPos).id;
+                        draft.fromAsset = assets.get(fPos).name;
+                        draft.assetId = draft.fromAssetId;
+                    }
+                    if (tPos >= 0 && tPos < assets.size()) {
+                        draft.toAssetId = assets.get(tPos).id;
+                        draft.toAsset = assets.get(tPos).name;
+                    }
+                }
+                if (etTransferFee != null) {
+                    String feeStr = etTransferFee.getText().toString().trim();
+                    if (feeStr.isEmpty()) {
+                        draft.transferFee = 0d;
+                    } else {
+                        try {
+                            draft.transferFee = Math.max(0d, Double.parseDouble(feeStr));
+                        } catch (Exception e) {
+                            Toast.makeText(AiChatActivity.this, "请输入有效手续费。", Toast.LENGTH_SHORT).show();
+                            return null;
+                        }
+                    }
+                }
                 return draft;
             }
 
+            draft.isTransfer = false;
             // 普通记账逻辑
             if (rgType != null) {
-                int checkedId = rgType.getCheckedRadioButtonId();
                 if (checkedId == R.id.rb_income) draft.type = 1;
-                    // 【修复】：原本写的是 2 和 3，实际上 2 是资产互转，负债和借出分别是 3 和 4
                 else if (checkedId == R.id.rb_liability) draft.type = 3;
                 else if (checkedId == R.id.rb_lend) draft.type = 4;
                 else draft.type = 0; // 默认支出
@@ -1909,6 +2229,12 @@ public class AiChatActivity extends AppCompatActivity {
             draft.subCategory = currentSelectedSubCategory;
             draft.note = etNote.getText().toString().trim();
             draft.assetId = selectableAssets.get(spAsset.getSelectedItemPosition()).id;
+            if (ledgerBinding != null) {
+                long selectedLedgerId = ledgerBinding.getSelectedLedgerId();
+                if (selectedLedgerId > 0L) {
+                    draft.ledgerId = selectedLedgerId;
+                }
+            }
             draft.excludeFromBudget = cbExcludeBudget.isChecked();
             draft.currencySymbol = getCurrencySymbol();
 

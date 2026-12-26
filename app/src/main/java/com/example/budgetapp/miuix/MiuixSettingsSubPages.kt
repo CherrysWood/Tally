@@ -50,9 +50,8 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.ChevronBackward
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.livedata.observeAsState
@@ -166,7 +165,7 @@ internal fun MiuixDefaultPageScreen(onBack: () -> Unit) {
                 MiuixSubPageCard(modifier = Modifier.fillMaxWidth()) {
                     SuperSwitch(
                         title = "明细模块快捷记账按钮",
-                        summary = "在明细页面右下角显示快速记一笔按钮",
+                        summary = "在明细页面顶栏右上角显示快速记一笔按钮",
                         checked = showQuickButton,
                         onCheckedChange = { checked ->
                             showQuickButton = checked
@@ -198,7 +197,9 @@ object MiuixAboutEntry {
 internal fun MiuixAboutScreen(viewModel: FinanceViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
     val navigator = LocalMiuixSettingsNavigator.current
-    val transactions by viewModel.allTransactions.observeAsState(emptyList())
+    val statsSummary by viewModel.transactionStatsSummaryLive.observeAsState(
+        viewModel.transactionStatsSummaryLive.value
+    )
     val versionName = remember {
         try {
             "v" + context.packageManager.getPackageInfo(context.packageName, 0).versionName
@@ -206,11 +207,13 @@ internal fun MiuixAboutScreen(viewModel: FinanceViewModel, onBack: () -> Unit) {
             "未知"
         }
     }
-    val statsInfo = remember(transactions) {
-        if (transactions.isEmpty()) {
-            "开始记下你的第一笔账单吧"
+    val statsNumbers = remember(statsSummary) {
+        val summary = statsSummary
+        val count = summary?.count ?: 0
+        val earliest = summary?.earliestDate
+        if (count <= 0 || earliest == null || earliest <= 0L) {
+            0L to 0
         } else {
-            val earliest = transactions.minOf { it.date }
             val today = Calendar.getInstance().apply {
                 set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
                 set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
@@ -220,359 +223,212 @@ internal fun MiuixAboutScreen(viewModel: FinanceViewModel, onBack: () -> Unit) {
                 set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
                 set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
             }
-            val days = ((today.timeInMillis - start.timeInMillis) / (1000L * 60 * 60 * 24)) + 1
-            "已坚持记账 $days 天，共记账 ${transactions.size} 条"
+            val days = ((today.timeInMillis - start.timeInMillis) / (1000L * 60 * 60 * 24)).coerceAtLeast(0L) + 1L
+            days to count
         }
     }
 
-    val isDark = ThemeConfig.isMiuixEffectiveDark(context)
-    val infiniteTransition = rememberInfiniteTransition(label = "aboutHyperOsMesh")
-    val phase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * Math.PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 14000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "meshPhase"
-    )
-    val statusTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val navBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val heroHeightDp = 230.dp
-    val heroHeightPx = with(density) { heroHeightDp.toPx() }
-
-    // Official Miuix About two-state smooth collapse (0f = expanded colorful hero, 1f = collapsed clean list with "关于" title)
-    var isCollapsed by remember { mutableStateOf(false) }
-    var dragAccumPx by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-    val collapseProgress by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (isCollapsed) 1f else 0f,
-        animationSpec = androidx.compose.animation.core.spring(
-            dampingRatio = 0.88f,
-            stiffness = 240f
-        ),
-        label = "aboutCollapseProgress"
-    )
-    val aboutListState = androidx.compose.foundation.lazy.rememberLazyListState()
-
-    val aboutNestedScroll = remember(aboutListState) {
-        object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
-            override fun onPreScroll(
-                available: Offset,
-                source: androidx.compose.ui.input.nestedscroll.NestedScrollSource
-            ): Offset {
-                val dy = available.y
-                if (!isCollapsed && dy < 0f) {
-                    dragAccumPx += dy
-                    if (dragAccumPx < -24f) {
-                        isCollapsed = true
-                        dragAccumPx = 0f
-                    }
-                    return Offset(0f, dy)
-                }
-                if (isCollapsed && dy > 0f &&
-                    aboutListState.firstVisibleItemIndex == 0 &&
-                    aboutListState.firstVisibleItemScrollOffset == 0
-                ) {
-                    dragAccumPx += dy
-                    if (dragAccumPx > 28f) {
-                        isCollapsed = false
-                        dragAccumPx = 0f
-                    }
-                    return Offset(0f, dy)
-                }
-                return Offset.Zero
-            }
-
-            override suspend fun onPreFling(available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
-                if (!isCollapsed && available.y < -120f) {
-                    isCollapsed = true
-                    dragAccumPx = 0f
-                    return available
-                }
-                if (isCollapsed && available.y > 120f &&
-                    aboutListState.firstVisibleItemIndex == 0 &&
-                    aboutListState.firstVisibleItemScrollOffset == 0
-                ) {
-                    isCollapsed = false
-                    dragAccumPx = 0f
-                    return available
-                }
-                dragAccumPx = 0f
-                return androidx.compose.ui.unit.Velocity.Zero
-            }
-        }
-    }
-
-    BudgetMiuixTheme {
-        val pageBg = MiuixTheme.colorScheme.background
-        val cardBg = if (isDark) {
-            MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f + 0.12f * collapseProgress)
-        } else {
-            Color.White.copy(alpha = 0.88f + 0.12f * collapseProgress)
-        }
-        val titleBrush = if (isDark) {
-            Brush.horizontalGradient(
-                listOf(Color(0xFFA6B8FF), Color(0xFFD6B2FF), Color(0xFFFFB2CE))
-            )
-        } else {
-            Brush.horizontalGradient(
-                listOf(Color(0xFF4D28A8), Color(0xFF7B3788), Color(0xFF9F4872))
-            )
-        }
-        val versionColor = if (isDark) Color(0xFFB8B3C8) else Color(0xFF5A5468)
-        val milestoneColor = if (isDark) Color(0xFF9A94AC) else Color(0xFF716A80)
-        val backIconTint = MiuixTheme.colorScheme.onSurface
-        val gradientAlpha = (1f - collapseProgress).coerceIn(0f, 1f)
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(pageBg)
-                .then(
-                    Modifier.pointerInput(Unit) {
-                        var totalDrag = 0f
-                        detectVerticalDragGestures(
-                            onDragStart = { totalDrag = 0f },
-                            onDragEnd = {
-                                if (!isCollapsed && totalDrag < -20f) {
-                                    isCollapsed = true
-                                } else if (isCollapsed && totalDrag > 24f &&
-                                    aboutListState.firstVisibleItemIndex == 0 &&
-                                    aboutListState.firstVisibleItemScrollOffset == 0
-                                ) {
-                                    isCollapsed = false
-                                }
-                                totalDrag = 0f
-                            },
-                            onVerticalDrag = { _, dragAmount ->
-                                totalDrag += dragAmount
-                                if (!isCollapsed && totalDrag < -36f) {
-                                    isCollapsed = true
-                                    totalDrag = 0f
-                                } else if (isCollapsed && totalDrag > 36f &&
-                                    aboutListState.firstVisibleItemIndex == 0 &&
-                                    aboutListState.firstVisibleItemScrollOffset == 0
-                                ) {
-                                    isCollapsed = false
-                                    totalDrag = 0f
-                                }
-                            }
-                        )
-                    }
-                )
-                .drawBehind {
-                    if (gradientAlpha <= 0.005f) return@drawBehind
-                    val w = size.width
-                    val h = size.height
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            colors = if (isDark) {
-                                listOf(
-                                    Color(0xFF21142B).copy(alpha = gradientAlpha),
-                                    Color(0xFF151730).copy(alpha = gradientAlpha),
-                                    Color(0xFF111322).copy(alpha = gradientAlpha),
-                                    Color(0xFF0A0B12).copy(alpha = gradientAlpha)
-                                )
-                            } else {
-                                listOf(
-                                    Color(0xFFF6D6EA).copy(alpha = gradientAlpha),
-                                    Color(0xFFF8EBF3).copy(alpha = gradientAlpha),
-                                    Color(0xFFE0E2FF).copy(alpha = gradientAlpha),
-                                    Color(0xFFF3F3FA).copy(alpha = gradientAlpha)
-                                )
-                            },
-                            start = Offset(0f, 0f),
-                            end = Offset(w, h)
-                        )
-                    )
-                    val orb1 = Offset(
-                        x = w * (0.14f + 0.08f * kotlin.math.cos(phase)),
-                        y = h * (0.08f + 0.04f * kotlin.math.sin(phase))
-                    )
-                    val orb2 = Offset(
-                        x = w * (0.12f + 0.10f * kotlin.math.sin(phase * 0.85f)),
-                        y = h * (0.44f + 0.06f * kotlin.math.cos(phase * 0.9f))
-                    )
-                    val orb3 = Offset(
-                        x = w * (0.88f + 0.08f * kotlin.math.cos(phase * 0.9f + 1.2f)),
-                        y = h * (0.28f + 0.06f * kotlin.math.sin(phase * 1.1f))
-                    )
-                    val orb4 = Offset(
-                        x = w * (0.78f + 0.08f * kotlin.math.sin(phase * 1.1f + 2.0f)),
-                        y = h * (0.68f + 0.05f * kotlin.math.cos(phase * 0.8f))
-                    )
-                    if (isDark) {
-                        drawRect(Brush.radialGradient(listOf(Color(0xFF6B2864).copy(alpha = 0.52f * gradientAlpha), Color.Transparent), center = orb1, radius = w * 1.05f))
-                        drawRect(Brush.radialGradient(listOf(Color(0xFF2B3FA8).copy(alpha = 0.56f * gradientAlpha), Color.Transparent), center = orb2, radius = w * 1.15f))
-                        drawRect(Brush.radialGradient(listOf(Color(0xFF562B7A).copy(alpha = 0.42f * gradientAlpha), Color.Transparent), center = orb3, radius = w * 0.95f))
-                        drawRect(Brush.radialGradient(listOf(Color(0xFF1F2D6B).copy(alpha = 0.36f * gradientAlpha), Color.Transparent), center = orb4, radius = w * 0.95f))
-                    } else {
-                        drawRect(Brush.radialGradient(listOf(Color(0xFFF3C3E1).copy(alpha = 0.88f * gradientAlpha), Color.Transparent), center = orb1, radius = w * 1.05f))
-                        drawRect(Brush.radialGradient(listOf(Color(0xFFA1AEFF).copy(alpha = 0.82f * gradientAlpha), Color.Transparent), center = orb2, radius = w * 1.15f))
-                        drawRect(Brush.radialGradient(listOf(Color(0xFFFFE9F1).copy(alpha = 0.90f * gradientAlpha), Color.Transparent), center = orb3, radius = w * 0.95f))
-                        drawRect(Brush.radialGradient(listOf(Color(0xFFCED4FF).copy(alpha = 0.52f * gradientAlpha), Color.Transparent), center = orb4, radius = w * 0.95f))
-                    }
-                }
+    MiuixAdaptiveScaffold(
+        title = "关于",
+        onBack = onBack
+    ) { paddingValues, listState ->
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 12.dp,
+                end = 12.dp,
+                top = paddingValues.calculateTopPadding() + 8.dp,
+                bottom = paddingValues.calculateBottomPadding() + 24.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Hero Layer: Tally gradient title + Version + Milestone (scales & fades out smoothly on collapse)
-            val heroAlpha = (1f - collapseProgress * 1.35f).coerceIn(0f, 1f)
-            val heroScale = 1f - 0.16f * collapseProgress
-            if (heroAlpha > 0.01f) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = statusTopDp + 108.dp)
-                        .graphicsLayer {
-                            alpha = heroAlpha
-                            scaleX = heroScale
-                            scaleY = heroScale
-                            translationY = -heroHeightPx * 0.25f * collapseProgress
-                        },
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    androidx.compose.foundation.text.BasicText(
-                        text = "Tally",
-                        style = TextStyle(
-                            brush = titleBrush,
-                            fontSize = 42.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.5).sp
-                        )
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = versionName.trimStart('v', 'V'),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Normal,
-                        color = versionColor
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = statsInfo,
-                        fontSize = 13.sp,
-                        color = milestoneColor
-                    )
-                }
-            }
-
-            // Cards List: glides smoothly upward from below hero to right beneath the top bar
-            val cardsTopPadding = statusTopDp + 62.dp + heroHeightDp * (1f - collapseProgress)
-            LazyColumn(
-                state = aboutListState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .nestedScroll(aboutNestedScroll),
-                contentPadding = PaddingValues(
-                    start = 14.dp,
-                    end = 14.dp,
-                    top = cardsTopPadding,
-                    bottom = navBottomDp + 24.dp
-                ),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                item {
+            item(key = "about_brand_card") {
+                MiuixSubPageCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(cardBg)
+                            .padding(horizontal = 20.dp, vertical = 22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        SuperArrow(
-                            title = "用户须知",
-                            summary = "功能说明与默认配置",
-                            onClick = {
-                                navigator?.invoke(MiuixSettingsRoute.UserNotice)
-                                    ?: context.startActivity(Intent(context, UserNoticeActivity::class.java))
-                            }
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(RoundedCornerShape(16.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            androidx.compose.foundation.Image(
+                                painter = androidx.compose.ui.res.painterResource(id = com.example.budgetapp.R.drawable.ic_launcher_background),
+                                contentDescription = null,
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            androidx.compose.foundation.Image(
+                                painter = androidx.compose.ui.res.painterResource(id = com.example.budgetapp.R.drawable.ic_launcher_foreground),
+                                contentDescription = "Tally",
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        scaleX = 1.48f
+                                        scaleY = 1.48f
+                                    }
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Tally",
+                                fontSize = 21.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MiuixTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = versionName,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MiuixTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(0.5.dp)
+                                .background(MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.6f))
                         )
-                        SuperArrow(
-                            title = "AI 记账使用指南",
-                            summary = "API 配置与使用技巧",
-                            onClick = {
-                                navigator?.invoke(MiuixSettingsRoute.AiGuide)
-                                    ?: context.startActivity(Intent(context, AiGuideActivity::class.java))
-                            }
-                        )
-                    }
-                }
-
-                item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(cardBg)
-                    ) {
-                        SuperArrow(
-                            title = "隐私政策",
-                            summary = "本地存储与数据安全说明",
-                            onClick = {
-                                navigator?.invoke(MiuixSettingsRoute.PrivacyPolicy)
-                                    ?: context.startActivity(Intent(context, PrivacyPolicyActivity::class.java))
-                            }
-                        )
-                        SuperArrow(
-                            title = "GitHub 开源地址",
-                            summary = "github.com/cypressincloud/Tally",
-                            onClick = {
-                                try {
-                                    context.startActivity(
-                                        Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/cypressincloud/Tally"))
+                        Spacer(modifier = Modifier.height(14.dp))
+                        if (statsNumbers.second <= 0) {
+                            Text(
+                                text = "开始记下你的第一笔账单吧",
+                                fontSize = 13.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = "${statsNumbers.first} 天",
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MiuixTheme.colorScheme.primary
                                     )
-                                } catch (_: Exception) {
-                                    Toast.makeText(context, "无法打开浏览器", Toast.LENGTH_SHORT).show()
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "已坚持记账",
+                                        fontSize = 12.sp,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 0.5.dp, height = 28.dp)
+                                        .background(MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.7f))
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = "${statsNumbers.second} 笔",
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MiuixTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "累计记录账单",
+                                        fontSize = 12.sp,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                    )
                                 }
                             }
-                        )
-                        SuperArrow(
-                            title = "开源许可",
-                            summary = "Miuix、Room、MPAndroidChart 等",
-                            onClick = {
-                                navigator?.invoke(MiuixSettingsRoute.OpenSourceLicense)
-                                    ?: context.startActivity(Intent(context, OpenSourceLicenseActivity::class.java))
-                            }
-                        )
-                        SuperArrow(
-                            title = "赞赏与支持",
-                            summary = "请开发者喝杯咖啡",
-                            onClick = {
-                                navigator?.invoke(MiuixSettingsRoute.Donate)
-                                    ?: context.startActivity(Intent(context, DonateActivity::class.java))
-                            }
-                        )
+                        }
                     }
                 }
             }
 
-            // Top bar: minimalist back chevron + centered "关于" title fading in smoothly as cards glide up
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .padding(top = statusTopDp + 6.dp, start = 12.dp, end = 12.dp)
-            ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .size(44.dp)
-                ) {
-                    Icon(
-                        imageVector = MiuixIcons.Regular.ChevronBackward,
-                        contentDescription = "返回",
-                        tint = backIconTint,
-                        modifier = Modifier.size(26.dp)
+            item(key = "about_guides") {
+                SmallTitle(text = "使用指南")
+                MiuixSubPageCard(modifier = Modifier.fillMaxWidth()) {
+                    SuperArrow(
+                        title = "新手引导",
+                        summary = "重新查看功能指南与快捷手势提示",
+                        onClick = {
+                            MiuixOnboardingActivity.start(context, true)
+                        }
+                    )
+                    SuperArrow(
+                        title = "用户须知",
+                        summary = "功能说明与默认配置",
+                        onClick = {
+                            navigator?.invoke(MiuixSettingsRoute.UserNotice)
+                                ?: context.startActivity(Intent(context, UserNoticeActivity::class.java))
+                        }
+                    )
+                    SuperArrow(
+                        title = "AI 记账使用指南",
+                        summary = "API 配置与使用技巧",
+                        onClick = {
+                            navigator?.invoke(MiuixSettingsRoute.AiGuide)
+                                ?: context.startActivity(Intent(context, AiGuideActivity::class.java))
+                        }
                     )
                 }
-                val titleAlpha = ((collapseProgress - 0.35f) / 0.65f).coerceIn(0f, 1f)
-                if (titleAlpha > 0.01f) {
-                    Text(
-                        text = "关于",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = backIconTint.copy(alpha = titleAlpha),
-                        modifier = Modifier.align(Alignment.Center)
+            }
+
+            item(key = "about_project") {
+                SmallTitle(text = "项目与支持")
+                MiuixSubPageCard(modifier = Modifier.fillMaxWidth()) {
+                    SuperArrow(
+                        title = "隐私政策",
+                        summary = "本地存储与数据安全说明",
+                        onClick = {
+                            navigator?.invoke(MiuixSettingsRoute.PrivacyPolicy)
+                                ?: context.startActivity(Intent(context, PrivacyPolicyActivity::class.java))
+                        }
+                    )
+                    SuperArrow(
+                        title = "GitHub 开源地址",
+                        summary = "github.com/cypressincloud/Tally",
+                        onClick = {
+                            try {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/cypressincloud/Tally"))
+                                )
+                            } catch (_: Exception) {
+                                Toast.makeText(context, "无法打开浏览器", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    )
+                    SuperArrow(
+                        title = "开源许可",
+                        summary = "Miuix、Room、MPAndroidChart 等",
+                        onClick = {
+                            navigator?.invoke(MiuixSettingsRoute.OpenSourceLicense)
+                                ?: context.startActivity(Intent(context, OpenSourceLicenseActivity::class.java))
+                        }
+                    )
+                    SuperArrow(
+                        title = "赞赏与支持",
+                        summary = "请开发者喝杯咖啡",
+                        onClick = {
+                            navigator?.invoke(MiuixSettingsRoute.Donate)
+                                ?: context.startActivity(Intent(context, DonateActivity::class.java))
+                        }
                     )
                 }
             }
@@ -750,62 +606,63 @@ internal fun MiuixSecurityScreen(
             }
         }
 
-        if (showPwdDialog.value) {
-            var pwdInput by remember { mutableStateOf("") }
-            WindowDialog(
-                show = showPwdDialog.value,
-                title = if (hasPassword) "修改应用密码" else "设置应用密码",
-                onDismissRequest = { showPwdDialog.value = false }
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TextField(
-                        value = pwdInput,
-                        onValueChange = { pwdInput = it },
-                        label = "输入至少 4 位密码",
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        if (hasPassword) {
-                            TextButton(
-                                text = "清除密码",
-                                onClick = {
-                                    prefs.edit().remove("app_password").putBoolean("biometric_enabled", false).apply()
-                                    hasPassword = false
-                                    biometricState.value = false
-                                    showPwdDialog.value = false
-                                    Toast.makeText(context, "密码已清除，生物识别已自动关闭", Toast.LENGTH_SHORT).show()
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                        } else {
-                            TextButton(
-                                text = "取消",
-                                onClick = { showPwdDialog.value = false },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
+        var pwdInput by remember { mutableStateOf("") }
+        LaunchedEffect(showPwdDialog.value) {
+            if (showPwdDialog.value) pwdInput = ""
+        }
+        WindowDialog(
+            show = showPwdDialog.value,
+            title = if (hasPassword) "修改应用密码" else "设置应用密码",
+            onDismissRequest = { showPwdDialog.value = false }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                TextField(
+                    value = pwdInput,
+                    onValueChange = { pwdInput = it },
+                    label = "输入至少 4 位密码",
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (hasPassword) {
                         TextButton(
-                            text = "确定",
+                            text = "清除密码",
                             onClick = {
-                                if (pwdInput.length >= 4) {
-                                    prefs.edit().putString("app_password", pwdInput).apply()
-                                    MyApplication.isUnlocked = true
-                                    hasPassword = true
-                                    showPwdDialog.value = false
-                                    Toast.makeText(context, "密码设置成功", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(context, "密码长度不能少于4位", Toast.LENGTH_SHORT).show()
-                                }
+                                prefs.edit().remove("app_password").putBoolean("biometric_enabled", false).apply()
+                                hasPassword = false
+                                biometricState.value = false
+                                showPwdDialog.value = false
+                                Toast.makeText(context, "密码已清除，生物识别已自动关闭", Toast.LENGTH_SHORT).show()
                             },
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.textButtonColorsPrimary()
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        TextButton(
+                            text = "取消",
+                            onClick = { showPwdDialog.value = false },
+                            modifier = Modifier.weight(1f)
                         )
                     }
+                    TextButton(
+                        text = "确定",
+                        onClick = {
+                            if (pwdInput.length >= 4) {
+                                prefs.edit().putString("app_password", pwdInput).apply()
+                                MyApplication.isUnlocked = true
+                                hasPassword = true
+                                showPwdDialog.value = false
+                                Toast.makeText(context, "密码设置成功", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "密码长度不能少于4位", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.textButtonColorsPrimary()
+                    )
                 }
             }
         }
@@ -1009,12 +866,18 @@ internal fun MiuixWebdavScreen(activity: ComponentActivity, onBack: () -> Unit) 
     var password by remember { mutableStateOf(prefs.getString("webdav_password", "") ?: "") }
     var autoSync by remember { mutableStateOf(prefs.getBoolean("webdav_auto_sync", false)) }
     var lastBackupTime by remember { mutableStateOf(prefs.getLong("webdav_last_backup_time", 0L)) }
+    var syncDirty by remember { mutableStateOf(com.example.budgetapp.BackupManager.isAutoSyncDirty(activity)) }
+    var lastError by remember { mutableStateOf(com.example.budgetapp.BackupManager.getLastAutoSyncError(activity)) }
     var isUploading by remember { mutableStateOf(false) }
     var isSyncing by remember { mutableStateOf(false) }
     var showSyncConfirm by remember { mutableStateOf(false) }
 
-    val lastBackupLabel = remember(lastBackupTime) {
-        if (lastBackupTime == 0L) "暂无备份记录" else {
+    val isPlainHttp = remember(url) {
+        url.trim().lowercase().startsWith("http://")
+    }
+
+    val lastBackupLabel = remember(lastBackupTime, syncDirty, lastError) {
+        val base = if (lastBackupTime == 0L) "暂无备份记录" else {
             val diffMin = (System.currentTimeMillis() - lastBackupTime) / (1000L * 60)
             when {
                 diffMin < 1 -> "上次备份：刚刚"
@@ -1022,6 +885,12 @@ internal fun MiuixWebdavScreen(activity: ComponentActivity, onBack: () -> Unit) 
                 diffMin < 1440 -> "上次备份：${diffMin / 60} 小时前"
                 else -> "上次备份：${diffMin / 1440} 天前"
             }
+        }
+        when {
+            lastError.isNotBlank() && syncDirty -> "$base · 上次同步失败（点此补传）：$lastError"
+            syncDirty -> "$base · 有未同步改动（点此立即补传）"
+            lastError.isNotBlank() -> "$base · 提示：$lastError"
+            else -> base
         }
     }
 
@@ -1053,6 +922,13 @@ internal fun MiuixWebdavScreen(activity: ComponentActivity, onBack: () -> Unit) 
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        if (isPlainHttp) {
+                            Text(
+                                text = "⚠️ 当前为 http:// 明文连接，备份包含 AI Key 与账号密码，强烈建议改用 https://",
+                                fontSize = 12.sp,
+                                color = Color(0xFFD97706)
+                            )
+                        }
                         TextField(
                             value = username,
                             onValueChange = { username = it },
@@ -1080,7 +956,12 @@ internal fun MiuixWebdavScreen(activity: ComponentActivity, onBack: () -> Unit) 
                                         .putString("webdav_password", password.trim())
                                         .putBoolean("webdav_auto_sync", autoSync)
                                         .apply()
-                                    Toast.makeText(activity, "WebDAV 配置已保存", Toast.LENGTH_SHORT).show()
+                                    val tip = if (url.trim().lowercase().startsWith("http://")) {
+                                        "WebDAV 配置已保存（建议改用 https:// 以保护隐私）"
+                                    } else {
+                                        "WebDAV 配置已保存"
+                                    }
+                                    Toast.makeText(activity, tip, Toast.LENGTH_SHORT).show()
                                 }
                             },
                             modifier = Modifier.fillMaxWidth(),
@@ -1105,7 +986,12 @@ internal fun MiuixWebdavScreen(activity: ComponentActivity, onBack: () -> Unit) 
                     SuperArrow(
                         title = "备份状态",
                         summary = lastBackupLabel,
-                        onClick = {}
+                        onClick = {
+                            if (syncDirty && autoSync) {
+                                com.example.budgetapp.BackupManager.flushPendingAutoUploadIfNeeded(activity)
+                                Toast.makeText(activity, "已触发后台补传", Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     )
                 }
             }
@@ -1140,6 +1026,8 @@ internal fun MiuixWebdavScreen(activity: ComponentActivity, onBack: () -> Unit) 
                                             val now = System.currentTimeMillis()
                                             prefs.edit().putLong("webdav_last_backup_time", now).apply()
                                             lastBackupTime = now
+                                            syncDirty = false
+                                            lastError = ""
                                             isUploading = false
                                             Toast.makeText(activity, "✅ 备份数据已成功上传至 WebDAV！", Toast.LENGTH_LONG).show()
                                         }
@@ -1171,32 +1059,32 @@ internal fun MiuixWebdavScreen(activity: ComponentActivity, onBack: () -> Unit) 
             }
         }
 
-        if (showSyncConfirm) {
-            WindowDialog(
-                show = showSyncConfirm,
-                title = "同步数据确认",
-                summary = "从 WebDAV 同步数据将会覆盖本地现有的所有账单、资产和分类设置，是否继续？",
-                onDismissRequest = { showSyncConfirm = false }
+        WindowDialog(
+            show = showSyncConfirm,
+            title = "同步数据确认",
+            summary = "从 WebDAV 同步数据将会覆盖本地现有的所有账单、资产和分类设置，是否继续？",
+            onDismissRequest = { showSyncConfirm = false }
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    TextButton(
-                        text = "取消",
-                        onClick = { showSyncConfirm = false },
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(
-                        text = "确认同步",
-                        onClick = {
-                            showSyncConfirm = false
-                            isSyncing = true
-                            val u = url.trim(); val usr = username.trim(); val pwd = password.trim()
-                            Thread {
-                                try {
-                                    val data = com.example.budgetapp.BackupManager.downloadFromWebDAV(activity, u, usr, pwd)
-                                    val db = AppDatabase.getDatabase(activity.applicationContext)
+                TextButton(
+                    text = "取消",
+                    onClick = { showSyncConfirm = false },
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    text = "确认同步",
+                    onClick = {
+                        showSyncConfirm = false
+                        isSyncing = true
+                        val u = url.trim(); val usr = username.trim(); val pwd = password.trim()
+                        Thread {
+                            try {
+                                val data = com.example.budgetapp.BackupManager.downloadFromWebDAV(activity, u, usr, pwd)
+                                val db = AppDatabase.getDatabase(activity.applicationContext)
+                                com.example.budgetapp.BackupManager.runWithAutoSyncSuppressed {
                                     db.runInTransaction {
                                         db.transactionDao().deleteAll()
                                         db.goalDao().deleteAll()
@@ -1211,22 +1099,24 @@ internal fun MiuixWebdavScreen(activity: ComponentActivity, onBack: () -> Unit) 
                                             db.goalDao().insertAll(data.goals)
                                         }
                                     }
-                                    activity.runOnUiThread {
-                                        isSyncing = false
-                                        Toast.makeText(activity, "✅ 数据同步成功！请重新启动应用使设置生效。", Toast.LENGTH_LONG).show()
-                                    }
-                                } catch (e: Exception) {
-                                    activity.runOnUiThread {
-                                        isSyncing = false
-                                        Toast.makeText(activity, "❌ 同步失败: ${e.message}", Toast.LENGTH_LONG).show()
-                                    }
                                 }
-                            }.start()
-                        },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.textButtonColorsPrimary()
-                    )
-                }
+                                activity.runOnUiThread {
+                                    syncDirty = false
+                                    lastError = ""
+                                    isSyncing = false
+                                    Toast.makeText(activity, "✅ 数据同步成功！请重新启动应用使设置生效。", Toast.LENGTH_LONG).show()
+                                }
+                            } catch (e: Exception) {
+                                activity.runOnUiThread {
+                                    isSyncing = false
+                                    Toast.makeText(activity, "❌ 同步失败: ${e.message}", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }.start()
+                    },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.textButtonColorsPrimary()
+                )
             }
         }
     }

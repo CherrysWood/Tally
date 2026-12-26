@@ -28,6 +28,7 @@ import top.yukonga.miuix.kmp.icon.extended.Add
 import top.yukonga.miuix.kmp.icon.extended.Delete
 import top.yukonga.miuix.kmp.icon.extended.Help
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.livedata.observeAsState
 import androidx.compose.runtime.mutableIntStateOf
@@ -586,6 +587,19 @@ private fun MiuixAssistantManagerScreen(
                                 VectorConfig.setEnabled(context, it)
                             }
                         )
+                        if (vectorEnabled) {
+                            var presetSeedEnabled by remember { mutableStateOf(VectorConfig.isPresetSeedEnabled(context)) }
+                            SuperSwitch(
+                                title = "内置中文消费预训练库",
+                                summary = "冷启动自动识别国内常见品牌与账单；优先级始终低于本机账单，修改历史账单会强纠正",
+                                checked = presetSeedEnabled,
+                                onCheckedChange = {
+                                    presetSeedEnabled = it
+                                    VectorConfig.setPresetSeedEnabled(context, it)
+                                    com.example.budgetapp.vector.CategoryVectorStore.get(context).invalidateAll()
+                                }
+                            )
+                        }
                         SuperArrow(
                             title = "向量学习与样本管理",
                             onClick = { context.startActivity(Intent(context, VectorLearningActivity::class.java)) }
@@ -743,7 +757,7 @@ internal fun MiuixAutoRenewalScreen(onBack: () -> Unit) {
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "暂无续费提醒，点击 + 按钮添加",
+                                    text = "暂无续费提醒，点击右上角「+」添加",
                                     fontSize = 14.sp,
                                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary
                                 )
@@ -807,30 +821,34 @@ internal fun MiuixAutoRenewalScreen(onBack: () -> Unit) {
                 }
             }
 
-            if (showDialog) {
-                val editing = itemsList.getOrNull(editIndex)
-                val cal = Calendar.getInstance()
-                var name by remember(editing) { mutableStateOf(editing?.`object` ?: "") }
-                var amount by remember(editing) {
-                    mutableStateOf(editing?.let { String.format(Locale.US, "%.2f", it.amount) } ?: "")
+            val editing = itemsList.getOrNull(editIndex)
+            val cal = Calendar.getInstance()
+            var name by remember { mutableStateOf("") }
+            var amount by remember { mutableStateOf("") }
+            var periodIdx by remember { mutableIntStateOf(0) }
+            var monthStr by remember { mutableStateOf((cal.get(Calendar.MONTH) + 1).toString()) }
+            var dayStr by remember { mutableStateOf(cal.get(Calendar.DAY_OF_MONTH).toString()) }
+            LaunchedEffect(showDialog, editIndex) {
+                if (showDialog) {
+                    val item = itemsList.getOrNull(editIndex)
+                    val c = Calendar.getInstance()
+                    name = item?.`object` ?: ""
+                    amount = item?.let { String.format(Locale.US, "%.2f", it.amount) } ?: ""
+                    periodIdx = when (item?.period) {
+                        "Year" -> 1
+                        "Custom" -> 2
+                        else -> 0
+                    }
+                    monthStr = (item?.month ?: (c.get(Calendar.MONTH) + 1)).toString()
+                    dayStr = (item?.day ?: c.get(Calendar.DAY_OF_MONTH)).toString()
                 }
-                var periodIdx by remember(editing) {
-                    mutableIntStateOf(
-                        when (editing?.period) {
-                            "Year" -> 1
-                            "Custom" -> 2
-                            else -> 0
-                        }
-                    )
-                }
-                var monthStr by remember(editing) { mutableStateOf((editing?.month ?: (cal.get(Calendar.MONTH) + 1)).toString()) }
-                var dayStr by remember(editing) { mutableStateOf((editing?.day ?: cal.get(Calendar.DAY_OF_MONTH)).toString()) }
+            }
 
-                WindowDialog(
-                    show = showDialog,
-                    title = if (editing == null) "新增续费提醒" else "修改续费提醒",
-                    onDismissRequest = { showDialog = false }
-                ) {
+            WindowDialog(
+                show = showDialog,
+                title = if (editing == null) "新增续费提醒" else "修改续费提醒",
+                onDismissRequest = { showDialog = false }
+            ) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         TabRow(
                             tabs = listOf("每月", "每年", "自定义"),
@@ -909,7 +927,6 @@ internal fun MiuixAutoRenewalScreen(onBack: () -> Unit) {
                         }
                     }
                 }
-            }
         }
 }
 
@@ -981,7 +998,7 @@ internal fun MiuixRecurringTransactionScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "暂无周期记账规则，点击 + 按钮添加",
+                                    text = "暂无周期记账规则，点击右上角「+」添加",
                                     fontSize = 14.sp,
                                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary
                                 )
@@ -1053,32 +1070,53 @@ internal fun MiuixRecurringTransactionScreen(
                 }
             }
 
-            if (showDialog) {
-                val editing = editingRule
-                var typeIdx by remember(editing) { mutableIntStateOf(if (editing?.type == 1) 1 else 0) }
-                val cats = remember(typeIdx) {
-                    if (typeIdx == 0) CategoryManager.getExpenseCategories(context)
+            val editing = editingRule
+            val selectableAssets = remember(assets) {
+                assets.filter { it.type == 0 || it.type == 1 }
+            }
+            val assetLabels = remember(selectableAssets) {
+                listOf("不关联资产") + selectableAssets.map { acc ->
+                    if (acc.type == 1) "${acc.name}（负债）" else acc.name
+                }
+            }
+            var typeIdx by remember { mutableIntStateOf(0) }
+            val cats = remember(typeIdx) {
+                if (typeIdx == 0) CategoryManager.getExpenseCategories(context)
+                else CategoryManager.getIncomeCategories(context)
+            }
+            var catIdx by remember(typeIdx) {
+                mutableIntStateOf(cats.indexOf(editingRule?.category).coerceAtLeast(0))
+            }
+            var assetIdx by remember { mutableIntStateOf(0) }
+            var amountStr by remember { mutableStateOf("") }
+            val unitKeys = listOf("DAY", "WEEK", "MONTH", "YEAR")
+            val unitLabels = listOf("天", "周", "月", "年")
+            var unitIdx by remember { mutableIntStateOf(2) }
+            var intervalStr by remember { mutableStateOf("1") }
+            var noteStr by remember { mutableStateOf("") }
+            LaunchedEffect(showDialog, editingRule, selectableAssets) {
+                if (showDialog) {
+                    val r = editingRule
+                    val nextType = if (r?.type == 1) 1 else 0
+                    typeIdx = nextType
+                    val nextCats = if (nextType == 0) CategoryManager.getExpenseCategories(context)
                     else CategoryManager.getIncomeCategories(context)
+                    catIdx = nextCats.indexOf(r?.category).coerceAtLeast(0)
+                    val targetAssetId = if (r != null) r.assetId else AssistantConfig(context).defaultAssetId
+                    val foundAssetIdx = selectableAssets.indexOfFirst { it.id == targetAssetId }
+                    assetIdx = if (foundAssetIdx >= 0) foundAssetIdx + 1 else 0
+                    amountStr = r?.let { String.format(Locale.US, "%.2f", it.amount) } ?: ""
+                    unitIdx = unitKeys.indexOf(r?.periodUnit).let { if (it >= 0) it else 2 }
+                    intervalStr = (r?.periodInterval ?: 1).toString()
+                    noteStr = r?.note ?: ""
                 }
-                var catIdx by remember(editing, typeIdx) {
-                    mutableIntStateOf(cats.indexOf(editing?.category).coerceAtLeast(0))
-                }
-                var amountStr by remember(editing) {
-                    mutableStateOf(editing?.let { String.format(Locale.US, "%.2f", it.amount) } ?: "")
-                }
-                val unitKeys = listOf("DAY", "WEEK", "MONTH", "YEAR")
-                val unitLabels = listOf("天", "周", "月", "年")
-                var unitIdx by remember(editing) {
-                    mutableIntStateOf(unitKeys.indexOf(editing?.periodUnit).let { if (it >= 0) it else 2 })
-                }
-                var intervalStr by remember(editing) { mutableStateOf((editing?.periodInterval ?: 1).toString()) }
-                var noteStr by remember(editing) { mutableStateOf(editing?.note ?: "") }
+            }
 
-                WindowDialog(
-                    show = showDialog,
-                    title = if (editing == null) "新增周期记账" else "编辑周期记账",
-                    onDismissRequest = { showDialog = false }
-                ) {
+            WindowDialog(
+                show = showDialog,
+                title = if (editing == null) "新增周期记账" else "编辑周期记账",
+                onDismissRequest = { showDialog = false }
+            ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1107,6 +1145,12 @@ internal fun MiuixRecurringTransactionScreen(
                                     onSelectedIndexChange = { catIdx = it }
                                 )
                             }
+                            SuperDropdown(
+                                title = "关联资产",
+                                items = assetLabels,
+                                selectedIndex = assetIdx.coerceIn(0, assetLabels.lastIndex),
+                                onSelectedIndexChange = { assetIdx = it }
+                            )
                             SuperDropdown(
                                 title = "周期单位",
                                 items = unitLabels,
@@ -1146,6 +1190,7 @@ internal fun MiuixRecurringTransactionScreen(
                                     rule.type = typeIdx
                                     rule.amount = amt
                                     rule.category = cats.getOrElse(catIdx) { "其他" }
+                                    rule.assetId = if (assetIdx <= 0) 0 else selectableAssets.getOrNull(assetIdx - 1)?.id ?: 0
                                     rule.periodUnit = unitKeys[unitIdx]
                                     rule.periodInterval = (intervalStr.toIntOrNull() ?: 1).coerceAtLeast(1)
                                     rule.note = noteStr.trim()
@@ -1155,6 +1200,15 @@ internal fun MiuixRecurringTransactionScreen(
                                             rule.id = newId.toInt()
                                         } else {
                                             db.recurringRuleDao().update(rule)
+                                            // 同步更新该规则尚未生效的预生成账单的关联资产与金额
+                                            val unsettled = db.transactionDao().getUnsettledTransactionsByRuleSync(rule.id)
+                                            unsettled?.forEach { tx ->
+                                                tx.assetId = rule.assetId
+                                                tx.amount = rule.amount
+                                                tx.category = rule.category
+                                                tx.type = rule.type
+                                                db.transactionDao().update(tx)
+                                            }
                                         }
                                         if (rule.isEnabled) {
                                             val cal = Calendar.getInstance()
@@ -1172,6 +1226,5 @@ internal fun MiuixRecurringTransactionScreen(
                         }
                     }
                 }
-            }
         }
 }

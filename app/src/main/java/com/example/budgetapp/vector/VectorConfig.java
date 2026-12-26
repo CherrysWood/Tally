@@ -25,11 +25,13 @@ public final class VectorConfig {
     public static final String KEY_LEARN_LOCAL_TX = "vector_learn_local_tx";
     public static final String KEY_LEARN_BG_SAVE = "vector_learn_background_save";
     public static final String KEY_LAST_LEARN = "vector_last_learn_time";
+    public static final String KEY_PRESET_SEED_ENABLED = "vector_preset_seed_enabled";
 
     /** 当前模型版本标识，写入每条向量用于失效判定 */
     public static final String MODEL_VERSION = "bge-small-zh-v1.5-int8-v1";
     public static final String MODEL_ASSET = "vector/bge-small-zh-v1.5-int8.onnx";
     public static final String VOCAB_ASSET = "vector/vocab.txt";
+    public static final String PRESET_SEED_ASSET = "vector/preset_seeds_v1.bin";
     public static final int EMBED_DIM = 512;
 
     /** 核心文本最短长度，小于该值视为无效样本 */
@@ -39,7 +41,7 @@ public final class VectorConfig {
     /** 样本上限，超出按 LRU 淘汰 */
     public static final int MAX_SAMPLES = 20000;
     /** 预测超时（毫秒），超时直接走兜底 */
-    public static final long PREDICT_TIMEOUT_MS = 150L;
+    public static final long PREDICT_TIMEOUT_MS = 350L;
     /** 同文本学习去重窗口（毫秒） */
     public static final long LEARN_DEDUP_WINDOW_MS = 60_000L;
 
@@ -120,6 +122,14 @@ public final class VectorConfig {
 
     public static void setLearnBackgroundSave(Context c, boolean v) {
         p(c).edit().putBoolean(KEY_LEARN_BG_SAVE, v).apply();
+    }
+
+    public static boolean isPresetSeedEnabled(Context c) {
+        return p(c).getBoolean(KEY_PRESET_SEED_ENABLED, true);
+    }
+
+    public static void setPresetSeedEnabled(Context c, boolean v) {
+        p(c).edit().putBoolean(KEY_PRESET_SEED_ENABLED, v).apply();
     }
 
     public static long lastLearnTime(Context c) {

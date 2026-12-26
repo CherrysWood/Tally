@@ -17,6 +17,9 @@ public class TransactionDraft {
     public String currencySymbol;
     public boolean excludeFromBudget;
     public String photoPath; // 截图保存路径
+    public long ledgerId = 0L; // 所属账本ID（0表示按路由规则默认分配）
+    public String targetObject = ""; // 负债/借出对象
+    public String tags = ""; // 逗号分隔标准化场景标签（不含 '#'）
     
     // 转账相关字段
     public boolean isTransfer; // 是否为转账
@@ -25,14 +28,27 @@ public class TransactionDraft {
     public int fromAssetId; // 转出资产ID
     public int toAssetId; // 转入资产ID
     public double discount; // 优惠金额（如还款优惠）
+    public double transferFee; // 转账手续费（可选）
 
     public Transaction toTransaction() {
         Transaction transaction = new Transaction();
         transaction.date = date;
-        transaction.type = type;
+        boolean transferMode = isTransfer || type == 2;
+        transaction.type = transferMode ? 2 : type;
         transaction.amount = amount;
-        transaction.category = category;
-        transaction.subCategory = subCategory;
+        if (transferMode) {
+            transaction.category = "资产互转";
+            transaction.subCategory = "";
+        } else if (type == 3) {
+            transaction.category = "借入";
+            transaction.subCategory = "";
+        } else if (type == 4) {
+            transaction.category = "借出";
+            transaction.subCategory = "";
+        } else {
+            transaction.category = category;
+            transaction.subCategory = subCategory;
+        }
 
         // 1. 格式化当前时间为 "MM-dd HH:mm " (注意末尾有一个空格)
         SimpleDateFormat sdf = new SimpleDateFormat("MM-dd HH:mm ", Locale.getDefault());
@@ -45,11 +61,23 @@ public class TransactionDraft {
         // 3. remark 字段留空
         transaction.remark = "";
 
-        transaction.assetId = assetId;
+        if (transferMode) {
+            transaction.assetId = fromAssetId > 0 ? fromAssetId : assetId;
+            transaction.targetAssetId = toAssetId;
+            transaction.transferFee = Math.max(0d, transferFee);
+        } else {
+            transaction.assetId = assetId;
+            transaction.targetAssetId = 0;
+            transaction.transferFee = 0d;
+        }
         transaction.currencySymbol = currencySymbol;
         transaction.excludeFromBudget = excludeFromBudget;
         transaction.photoPath = photoPath == null ? "" : photoPath;
-        transaction.targetObject = "";
+        transaction.targetObject = targetObject == null ? "" : targetObject.trim();
+        transaction.tags = tags == null ? "" : tags.trim();
+        if (ledgerId > 0L) {
+            transaction.ledgerId = ledgerId;
+        }
 
         return transaction;
     }

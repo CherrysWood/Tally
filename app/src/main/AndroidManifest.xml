@@ -13,11 +13,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
         android:name=".MyApplication"
@@ -32,6 +34,7 @@
 
         <activity
             android:name=".MainActivity"
+            android:theme="@style/Theme.BudgetApp.Launcher"
             android:windowSoftInputMode="adjustPan"
             android:exported="true">
             <intent-filter>
@@ -61,6 +64,10 @@
             android:theme="@style/Theme.BudgetApp.AutoTrackOverlay"
             android:windowSoftInputMode="adjustResize" />
 
+        <receiver
+            android:name=".util.HyperIslandActionReceiver"
+            android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -85,6 +92,43 @@
         <activity android:name=".ui.ThemeSettingsActivity" />
 
         <activity
+            android:name=".miuix.MiuixReimburseActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.BudgetApp.CardTransform" />
+
+        <activity
+            android:name=".miuix.MiuixBigItemEditorActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.BudgetApp.CardTransform" />
+
+        <activity
+            android:name=".miuix.MiuixTagDetailActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.BudgetApp.CardTransform" />
+
+        <activity
+            android:name=".miuix.MiuixFinancialReportActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.BudgetApp.CardTransform" />
+
+        <activity
+            android:name=".miuix.MiuixDuplicateCleanupActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.BudgetApp" />
+
+        <activity
+            android:name=".miuix.MiuixA11yRuleManagerActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.BudgetApp" />
+
+        <activity
             android:name=".ui.AiSettingActivity"
             android:exported="false"
             android:screenOrientation="portrait"
@@ -107,7 +151,7 @@
             android:exported="true"
             android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize"
-            android:theme="@style/Theme.BudgetApp">
+            android:theme="@style/Theme.BudgetApp.CardTransform">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -134,7 +178,7 @@
         <activity
             android:name=".ui.SettingsActivity"
             android:label="设置"
-            android:theme="@style/Theme.BudgetApp"
+            android:theme="@style/Theme.BudgetApp.CardTransform"
             android:exported="false"/>
 
         <activity
@@ -231,7 +275,7 @@
 
         <activity
             android:name=".ui.BudgetHistoryActivity"
-            android:theme="@style/Theme.BudgetApp"
+            android:theme="@style/Theme.BudgetApp.CardTransform"
             android:exported="false" />
 
         <activity
@@ -260,6 +304,35 @@
             android:name=".miuix.MiuixDateDetailActivity"
             android:label="当日账单"
             android:exported="false"
+            android:theme="@style/Theme.BudgetApp.CardTransform" />
+
+        <activity
+            android:name=".miuix.MiuixLedgerManagerActivity"
+            android:label="多账本"
+            android:exported="true"
+            android:theme="@style/Theme.BudgetApp.CardTransform">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="budgetapp"
+                    android:host="join" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".miuix.MiuixAaLedgerActivity"
+            android:label="AA 账本"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.BudgetApp.CardTransform" />
+
+        <activity
+            android:name=".miuix.MiuixAaExpenseEditorActivity"
+            android:label="记一笔 AA"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.BudgetApp" />
 
         <activity
@@ -267,31 +340,45 @@
             android:label="记一笔"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"
-            android:theme="@style/Theme.BudgetApp" />
+            android:theme="@style/Theme.BudgetApp.CardTransform" />
 
         <activity
             android:name=".miuix.MiuixCategoryListActivity"
             android:label="分类明细"
             android:exported="false"
-            android:theme="@style/Theme.BudgetApp" />
+            android:theme="@style/Theme.BudgetApp.CardTransform" />
 
         <activity
             android:name=".miuix.MiuixAssetEditorActivity"
             android:label="编辑资产"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"
-            android:theme="@style/Theme.BudgetApp" />
+            android:theme="@style/Theme.BudgetApp.CardTransform" />
+
+        <activity
+            android:name=".miuix.MiuixInstallmentDetailActivity"
+            android:label="分期详情"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.BudgetApp.CardTransform" />
 
         <activity
             android:name=".miuix.MiuixAssetTransferActivity"
             android:label="资产转移"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"
-            android:theme="@style/Theme.BudgetApp" />
+            android:theme="@style/Theme.BudgetApp.CardTransform" />
 
         <activity
             android:name=".miuix.MiuixDebtLentActivity"
             android:label="负债与借出"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.BudgetApp.CardTransform" />
+
+        <activity
+            android:name=".miuix.MiuixOnboardingActivity"
+            android:label="欢迎使用Tally"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.BudgetApp" />
@@ -300,6 +387,25 @@
             android:name=".service.QuickAddTileService"
             android:icon="@drawable/ic_qs_record"
             android:label="记一笔"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <activity
+            android:name=".service.ScreenshotCollapseActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="com.example.budgetapp.qs_collapse"
+            android:theme="@style/Theme.BudgetApp.QsCollapse" />
+
+        <service
+            android:name=".service.ScreenshotAiTileService"
+            android:icon="@drawable/ic_qs_screenshot_ai"
+            android:label="截屏记账"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
             android:exported="true">
             <intent-filter>
@@ -322,58 +428,147 @@
         </service>
 
         <receiver
-            android:name=".widget.TodaySummaryWidget"
+            android:name=".widget.MiuixQuickSpendWidget"
             android:exported="true"
-            android:label="@string/widget_name_today"> <intent-filter>
-            <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-        </intent-filter>
+            android:label="@string/widget_name_quick_spend">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/today_summary_widget_info" />
+                android:resource="@xml/miuix_quick_spend_widget_info" />
         </receiver>
 
         <receiver
-            android:name=".widget.MonthSummaryWidget"
+            android:name=".widget.MiuixBudgetRingWidget"
             android:exported="true"
-            android:label="@string/widget_name_month"> <intent-filter>
-            <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-        </intent-filter>
+            android:label="@string/widget_name_budget_ring">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/month_summary_widget_info" />
+                android:resource="@xml/miuix_budget_ring_widget_info" />
         </receiver>
 
         <receiver
-            android:name=".widget.CombinedSummaryWidget"
+            android:name=".widget.MiuixRepaymentRenewalWidget"
             android:exported="true"
-            android:label="@string/widget_name_combined"> <intent-filter>
-            <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-        </intent-filter>
+            android:label="@string/widget_name_repayment_renewal">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/combined_summary_widget_info" />
+                android:resource="@xml/miuix_repayment_renewal_widget_info" />
         </receiver>
 
         <receiver
-            android:name=".widget.OvertimeSummaryWidget"
+            android:name=".widget.MiuixPanoramaWidget"
             android:exported="true"
-            android:label="@string/widget_name_overtime"> <intent-filter>
-            <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-        </intent-filter>
+            android:label="@string/widget_name_panorama">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/overtime_summary_widget_info" />
+                android:resource="@xml/miuix_panorama_widget_info" />
         </receiver>
 
         <receiver
-            android:name=".widget.TodayBudgetWidget"
+            android:name=".widget.MiuixAssetsReimburseWidget"
             android:exported="true"
-            android:label="@string/widget_name_budget"> <intent-filter>
-            <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-        </intent-filter>
+            android:label="@string/widget_name_assets_reimburse">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/today_budget_widget_info" />
+                android:resource="@xml/miuix_assets_reimburse_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.MiuixQuickBarWidget"
+            android:exported="true"
+            android:label="@string/widget_name_quick_bar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/miuix_quick_bar_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.MiuixTodayCompactWidget"
+            android:exported="true"
+            android:label="@string/widget_name_today_compact">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/miuix_today_compact_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.MiuixTodaySquareWidget"
+            android:exported="true"
+            android:label="@string/widget_name_today_square">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/miuix_today_square_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.MiuixTodayBarWidget"
+            android:exported="true"
+            android:label="@string/widget_name_today_bar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/miuix_today_bar_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.MiuixTodayWideWidget"
+            android:exported="true"
+            android:label="@string/widget_name_today_wide">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/miuix_today_wide_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.MiuixMonthSquareWidget"
+            android:exported="true"
+            android:label="@string/widget_name_month_square">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/miuix_month_square_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.MiuixMonthBarWidget"
+            android:exported="true"
+            android:label="@string/widget_name_month_bar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/miuix_month_bar_widget_info" />
         </receiver>
 
 

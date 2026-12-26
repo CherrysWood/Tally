@@ -42,15 +42,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -64,14 +68,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.nlf.calendar.Solar
+import com.example.budgetapp.R
 import com.example.budgetapp.database.AssetAccount
 import com.example.budgetapp.database.RenewalItem
 import com.example.budgetapp.database.Transaction
 import com.example.budgetapp.miuix.FinanceColors
-import com.example.budgetapp.ui.DetailsAdapter
+import com.example.budgetapp.miuix.MiuixAssetTransferActivity
+import com.example.budgetapp.miuix.MiuixRecordEditorActivity
+import com.example.budgetapp.miuix.MiuixSubPageCard
+import com.example.budgetapp.miuix.MiuixTransactionRow
+import com.example.budgetapp.miuix.MiuixViewStyler
+import com.example.budgetapp.util.CreditCardBillingHelper
+import com.example.budgetapp.util.HapticUtils
+import com.example.budgetapp.util.ThemeConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
 import top.yukonga.miuix.kmp.basic.Text
@@ -188,6 +201,10 @@ internal fun ThreeStateCalendar(
     mode: CalendarMode,
     yearTransition: RecordYearTransition,
     yearTransitionGeometry: YearTransitionGeometry,
+    dayTransition: RecordDayDetailTransition,
+    topBarHeightPx: Int = 0,
+    weekHeaderHeightPx: Int = 0,
+    dayDetailHeaderHeightPx: Int = 0,
     onMode: (CalendarMode) -> Unit,
     onPageDate: (LocalDate) -> Unit,
     onSelectDate: (LocalDate) -> Unit,
@@ -198,6 +215,7 @@ internal fun ThreeStateCalendar(
     budgetLoaded: Boolean,
     lunar: Map<LocalDate, String>,
     monthly: RecordCalendarTotals,
+    daily: RecordCalendarTotals,
     filter: Int,
     hideOvertime: Boolean,
     onFilter: (Int) -> Unit,
@@ -211,6 +229,28 @@ internal fun ThreeStateCalendar(
     openBill: (Transaction) -> Unit,
     billActions: (Transaction) -> Unit,
 ) {
+    val creditAccounts = remember(assets) {
+        assets.values.filter { it.hasCreditBillingConfig() }
+    }
+    val selectedDayRepayAccounts = remember(selection.date, creditAccounts) {
+        CreditCardBillingHelper.getRepaymentMapForMonth(
+            selection.date.year, selection.date.monthValue, creditAccounts
+        )[selection.date.dayOfMonth].orEmpty()
+    }
+    val selectedDayBillAccounts = remember(selection.date, creditAccounts) {
+        CreditCardBillingHelper.getBillingMapForMonth(
+            selection.date.year, selection.date.monthValue, creditAccounts
+        )[selection.date.dayOfMonth].orEmpty()
+    }
+    val gridData = remember(summaries, dailyBudgets, showBudgetDates, lunar, renewalItems, creditAccounts) {
+        CalendarGridData(
+            summaries = summaries,
+            dailyBudgets = if (showBudgetDates) dailyBudgets else emptyMap(),
+            lunar = lunar,
+            renewalItems = renewalItems,
+            creditAccounts = creditAccounts
+        )
+    }
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val selectedDate = selection.date
         val density = LocalDensity.current
@@ -221,7 +261,8 @@ internal fun ThreeStateCalendar(
         val handleCenter = if (footerHeight < preferredFooterHeight) footerHeight / 2 else 17.dp
         val handleTop = (handleCenter - handleHeight / 2).coerceAtLeast(0.dp)
         val anchors = with(density) {
-            val gridLimit = constraints.maxHeight - footerHeight.roundToPx()
+            val contentMaxHeight = (constraints.maxHeight - topBarHeightPx - weekHeaderHeightPx).coerceAtLeast(100)
+            val gridLimit = contentMaxHeight - footerHeight.roundToPx()
             val stretched = (gridLimit - bottomClearance.roundToPx() - 16.dp.roundToPx())
                 .coerceAtLeast(7)
             val compactLimit = (gridLimit - 90.dp.roundToPx()).coerceAtLeast(6)
@@ -231,7 +272,6 @@ internal fun ThreeStateCalendar(
             val week = minOf((56.dp * scaledFont).roundToPx(), month / 6)
             CalendarAnchors(week, month, stretched)
         }
-        val surfaceBackdropHeight = maxHeight
         val motion = remember(anchors) { CalendarMotion(anchors, mode, yearTransition) }
         DisposableEffect(motion) { onDispose { motion.interrupt() } }
         SideEffect {
@@ -254,12 +294,19 @@ internal fun ThreeStateCalendar(
         val onSettled by rememberUpdatedState(onMode)
         val list = rememberLazyListState()
         LaunchedEffect(selectedDate) { list.scrollToItem(0) }
+        LaunchedEffect(dayTransition.stage) {
+            if (dayTransition.stage == DayDetailStage.ENTERING) {
+                motion.interrupt()
+                list.scrollToItem(0)
+            }
+        }
         val inWeek by remember(motion) { derivedStateOf { motion.atWeek } }
-        val connection = remember(motion, scope, list) {
+        val connection = remember(motion, scope, list, dayTransition) {
             object : NestedScrollConnection {
                 private val drag = CalendarDrag()
 
                 override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (dayTransition.isActive) return Offset.Zero
                     if (source != NestedScrollSource.UserInput || available.y == 0f) return Offset.Zero
                     if (drag.route(motion.atWeek, list.canScrollBackward, available.y) == CalendarDragTarget.CALENDAR) {
                         motion.drag(available.y)
@@ -270,6 +317,7 @@ internal fun ThreeStateCalendar(
                 }
 
                 override suspend fun onPreFling(available: Velocity): Velocity {
+                    if (dayTransition.isActive) return Velocity.Zero
                     if (drag.finish() == CalendarDragTarget.CALENDAR) {
                         motion.settle(scope, onSettled)
                         return Velocity(0f, available.y)
@@ -290,6 +338,7 @@ internal fun ThreeStateCalendar(
         val dragModifier = Modifier.draggable(
             state = dragState,
             orientation = Orientation.Vertical,
+            enabled = !dayTransition.isActive,
             startDragImmediately = motion.isSettling,
             onDragStarted = {
                 motion.interrupt()
@@ -301,19 +350,19 @@ internal fun ThreeStateCalendar(
         )
         val colors = MiuixTheme.colorScheme
         val wallpaper = LocalRecordWallpaper.current
-        val surfaceCorner = if (wallpaper && yearTransition.stage != YearStage.MONTH) {
-            calendarCorner * (1f - yearTransition.motionProgress)
-        } else {
-            calendarCorner
+        val baseCalendarShape = remember(calendarCorner) {
+            RoundedCornerShape(bottomStart = calendarCorner, bottomEnd = calendarCorner)
         }
-        val calendarShape = RoundedCornerShape(bottomStart = surfaceCorner, bottomEnd = surfaceCorner)
         val onBill by rememberUpdatedState(openBill)
-        val onBillLongPress by rememberUpdatedState(billActions)
-        val billRows = remember {
-            DetailsAdapter().apply {
-                setOnTransactionClickListener { onBill(it) }
-                setOnTransactionLongClickListener { onBillLongPress(it) }
-            }
+        val context = LocalContext.current
+        val appPrefs = remember(context) { context.getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE) }
+        val showCurrency = remember(bills) { appPrefs.getBoolean("enable_currency", false) }
+        val unifiedRemarkMode = remember(bills) { ThemeConfig.isUnifiedRemarkMode(context) }
+        val singleLineRemark = remember(bills) { ThemeConfig.isSingleLineRemarkEnabled(context) }
+        val expenseGreen = remember(context) { Color(MiuixViewStyler.resolveColor(context, R.color.expense_green)) }
+        val incomeRed = remember(context) { Color(MiuixViewStyler.resolveColor(context, R.color.income_red)) }
+        val assetColorMap = remember(assets) {
+            assets.mapValues { (_, acc) -> Color(ThemeConfig.resolveAssetDisplayColor(context, acc)) }
         }
         Layout(
             modifier = Modifier.fillMaxSize()
@@ -321,15 +370,27 @@ internal fun ThreeStateCalendar(
             content = {
                 Box(
                     Modifier.fillMaxSize()
-                        .clip(calendarShape)
+                        .graphicsLayer {
+                            clip = true
+                            shape = if (wallpaper && yearTransition.stage != YearStage.MONTH) {
+                                val corner = calendarCorner * (1f - yearTransition.motionProgress)
+                                RoundedCornerShape(bottomStart = corner, bottomEnd = corner)
+                            } else {
+                                baseCalendarShape
+                            }
+                        }
                         .then(dragModifier)
                 ) {
                     if (wallpaper) {
-                        // Keep the blur layer the same size as the calendar expands and collapses.
+                        val surfaceBottomCorner = if (yearTransition.stage != YearStage.MONTH) {
+                            calendarCorner.value * (1f - yearTransition.motionProgress)
+                        } else {
+                            calendarCorner.value
+                        }
+                        // 单底板贯穿顶栏 + 星期栏 + 日历，四态共用同一张毛玻璃与同一个 22dp 底角
                         RecordWallpaperBackdrop(
-                            Modifier.matchParentSize()
-                                .wrapContentHeight(Alignment.Top, unbounded = true)
-                                .height(surfaceBackdropHeight)
+                            modifier = Modifier.matchParentSize(),
+                            bottomCornerRadiusDp = surfaceBottomCorner
                         )
                     }
                     Box(
@@ -358,26 +419,37 @@ internal fun ThreeStateCalendar(
                         ) {
                             Box(
                                 Modifier.padding(top = handleTop).size(36.dp, handleHeight)
-                                    .graphicsLayer { alpha = yearTransition.drawerAlpha }
+                                    .graphicsLayer { alpha = yearTransition.drawerAlpha * dayTransition.calendarGridAlpha }
                                     .clip(CircleShape)
                                     .background(colors.outline.copy(alpha = 0.5f))
                             )
                         }
                     }
                 }
+                val dayP = dayTransition.progress
+                val listBottomPadding = bottomClearance * (1f - dayP) + 24.dp * dayP
                 LazyColumn(
                     modifier = Modifier.fillMaxSize()
                         .graphicsLayer { alpha = yearTransition.drawerAlpha }
                         .background(drawerBackground)
                         .nestedScroll(connection),
                     state = list,
-                    contentPadding = PaddingValues(bottom = bottomClearance)
+                    contentPadding = PaddingValues(bottom = listBottomPadding)
                 ) {
                     item(key = "monthly_totals") {
-                        MonthlySummary(monthly, filter, hideOvertime, onFilter, summaryBackground)
+                        MonthlySummary(monthly, daily, dayP, filter, hideOvertime, onFilter, summaryBackground)
                     }
                     item(key = "lunar_date") {
                         LunarDateCard(selectedDate, summaryBackground)
+                    }
+                    if (selectedDayRepayAccounts.isNotEmpty() || selectedDayBillAccounts.isNotEmpty()) {
+                        item(key = "credit_reminder") {
+                            CreditBillingReminderCard(
+                                repayAccounts = selectedDayRepayAccounts,
+                                billAccounts = selectedDayBillAccounts,
+                                background = summaryBackground
+                            )
+                        }
                     }
                     if (showBudgetCard) {
                         item(key = "day_budget") {
@@ -403,31 +475,59 @@ internal fun ThreeStateCalendar(
                             }
                         }
                     }
-                    itemsIndexed(bills, key = { _, bill -> bill.id }) { index, bill ->
-                        val startsGroup = index == 0
-                        AndroidView(
-                            modifier = Modifier.fillMaxWidth()
-                                .padding(top = if (startsGroup) calendarSectionSpacing else 0.dp),
-                            factory = { context ->
-                                val holder = billRows.createTransactionRow(context, false)
-                                holder.itemView.apply { tag = holder }
-                            },
-                            onReset = {},
-                            update = { row ->
-                                billRows.bindTransactionRow(
-                                    row.tag as DetailsAdapter.ViewHolder,
-                                    bill,
-                                    assets[bill.assetId],
-                                    startsGroup,
-                                    index == bills.lastIndex
-                                )
+                    if (bills.isNotEmpty()) {
+                        item(key = "day_bills_card") {
+                            MiuixSubPageCard(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, top = calendarSectionSpacing, end = 16.dp),
+                                cornerRadius = 16.dp
+                            ) {
+                                bills.forEachIndexed { index, bill ->
+                                    if (index > 0) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                            thickness = 0.5.dp,
+                                            color = colors.dividerLine.copy(alpha = 0.55f)
+                                        )
+                                    }
+                                    MiuixTransactionRow(
+                                        tx = bill,
+                                        assetMap = assets,
+                                        assetColorMap = assetColorMap,
+                                        expenseGreen = expenseGreen,
+                                        incomeRed = incomeRed,
+                                        showCurrency = showCurrency,
+                                        unifiedRemarkMode = unifiedRemarkMode,
+                                        singleLineRemark = singleLineRemark,
+                                        onClick = { bounds ->
+                                            val isTransfer = bill.type == 2 || "资产互转" == bill.category
+                                            if (isTransfer) {
+                                                onBill(bill)
+                                            } else {
+                                                MiuixRecordEditorActivity.startForEditFromBounds(context, bill.id, bounds)
+                                            }
+                                        }
+                                    )
+                                }
                             }
-                        )
+                        }
                     }
                 }
                 Box(
                     Modifier.fillMaxSize()
-                        .then(if (yearTransition.stage == YearStage.MONTH) Modifier.clipToBounds() else Modifier)
+                        .then(
+                            if (yearTransition.stage == YearStage.MONTH) {
+                                Modifier.clipToBounds()
+                            } else {
+                                // 年/月视图缩放时在顶栏底边裁剪，防止月历网格越过标题栏
+                                Modifier.drawWithContent {
+                                    clipRect(top = -weekHeaderHeightPx.toFloat()) {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                }
+                            }
+                        )
                         .graphicsLayer {
                             if (yearTransition.stage != YearStage.MONTH) {
                                 val progress = yearTransition.motionProgress
@@ -440,36 +540,167 @@ internal fun ThreeStateCalendar(
                                 translationX = (yearTransitionGeometry.tileCenter.x - monthCenter.x) * progress
                                 translationY = (yearTransitionGeometry.tileCenter.y - monthCenter.y) * progress
                                 alpha = yearTransition.monthAlpha
+                            } else if (dayTransition.isActive) {
+                                val p = dayTransition.progress
+                                alpha = dayTransition.calendarGridAlpha
+                                translationY = -with(density) { 18.dp.toPx() } * p
+                                val sy = 0.95f + 0.05f * (1f - p)
+                                scaleY = sy
+                                transformOrigin = TransformOrigin(0.5f, 0f)
                             }
                         }
                         .then(dragModifier)
                 ) {
                     CalendarPager(
-                        motion, inWeek, selection, today, summaries,
-                        if (showBudgetDates) dailyBudgets else emptyMap(), lunar, filter, renewalItems,
-                        onPageDate, onSelectDate
+                        motion, inWeek, selection, today, gridData, filter,
+                        dayTransition, onPageDate, onSelectDate
                     )
                 }
             }
         ) { measurables, bounds ->
             val footer = footerHeight.roundToPx()
-            val gridHeight = motion.height.roundToInt().coerceAtMost((bounds.maxHeight - footer).coerceAtLeast(0))
-            val height = (gridHeight + footer).coerceAtMost(bounds.maxHeight)
-            val surfaceHeight = if (wallpaper && yearTransition.stage != YearStage.MONTH) {
-                (height + ((bounds.maxHeight - height) * yearTransition.motionProgress).roundToInt())
-                    .coerceAtMost(bounds.maxHeight)
-            } else {
-                height
+            val headerTopOffset = topBarHeightPx + weekHeaderHeightPx
+            val availableCalendarHeight = (bounds.maxHeight - headerTopOffset).coerceAtLeast(0)
+            val gridHeight = motion.height.roundToInt().coerceAtMost((availableCalendarHeight - footer).coerceAtLeast(0))
+            val baseHeight = (gridHeight + footer).coerceAtMost(availableCalendarHeight)
+            val calendarFullBaseHeight = (headerTopOffset + baseHeight).coerceAtMost(bounds.maxHeight)
+            val dayP = dayTransition.progress
+            val detailHeight = dayDetailHeaderHeightPx.coerceIn(0, bounds.maxHeight)
+            // 四态统一单底板高度：拉伸月历 / 普通月历 / 周历 / 单日详情（第四态）全程平滑缩放同一张底板与 22dp 底角
+            val unifiedSurfaceHeight = when {
+                dayTransition.isActive ->
+                    (detailHeight + (calendarFullBaseHeight - detailHeight) * (1f - dayP))
+                        .roundToInt()
+                        .coerceAtLeast(detailHeight)
+                wallpaper && yearTransition.stage != YearStage.MONTH ->
+                    (calendarFullBaseHeight + ((bounds.maxHeight - calendarFullBaseHeight) * yearTransition.motionProgress).roundToInt())
+                        .coerceAtMost(bounds.maxHeight)
+                else -> calendarFullBaseHeight
             }
-            val calendarSurface = measurables[0].measure(bounds.copy(minHeight = surfaceHeight, maxHeight = surfaceHeight))
+            val calendarSurface = measurables[0].measure(
+                bounds.copy(minHeight = unifiedSurfaceHeight, maxHeight = unifiedSurfaceHeight)
+            )
             // Measure the list at its settled size so drag frames only move it.
-            val sheetHeight = (bounds.maxHeight - anchors.week - footer).coerceAtLeast(0)
+            val sheetHeight = if (dayTransition.isActive) {
+                (bounds.maxHeight - detailHeight).coerceAtLeast(0)
+            } else {
+                (bounds.maxHeight - headerTopOffset - anchors.week - footer).coerceAtLeast(0)
+            }
             val sheet = measurables[1].measure(bounds.copy(minHeight = sheetHeight, maxHeight = sheetHeight))
-            val calendarGrid = measurables[2].measure(bounds.copy(minHeight = gridHeight, maxHeight = gridHeight))
+            val effectiveWeekHeaderOffset = (weekHeaderHeightPx * (1f - dayP)).roundToInt().coerceAtLeast(0)
+            val gridTopY = topBarHeightPx + effectiveWeekHeaderOffset
+            val clippedGridHeight = if (dayTransition.isActive) {
+                (unifiedSurfaceHeight - gridTopY - footer).coerceIn(0, gridHeight)
+            } else {
+                gridHeight
+            }
+            val calendarGrid = measurables[2].measure(
+                bounds.copy(minHeight = clippedGridHeight, maxHeight = clippedGridHeight)
+            )
             layout(bounds.maxWidth, bounds.maxHeight) {
-                calendarSurface.placeRelative(0, 0)
-                sheet.placeRelative(0, surfaceHeight)
-                calendarGrid.placeRelative(0, 0)
+                if (unifiedSurfaceHeight > 0) {
+                    calendarSurface.placeRelative(0, 0)
+                }
+                sheet.placeRelative(0, unifiedSurfaceHeight)
+                if (clippedGridHeight > 0 && dayTransition.calendarGridAlpha > 0.005f) {
+                    calendarGrid.placeRelative(0, gridTopY)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CreditBillingReminderCard(
+    repayAccounts: List<AssetAccount>,
+    billAccounts: List<AssetAccount>,
+    background: Color,
+) {
+    val context = LocalContext.current
+    val hostView = LocalView.current
+    val colors = MiuixTheme.colorScheme
+    RecordSummaryCard(background) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            repayAccounts.forEach { acc ->
+                val accent = Color(CreditCardBillingHelper.resolveHighlightColorInt(acc))
+                val sym = acc.currencySymbol?.takeIf { it.isNotEmpty() } ?: "¥"
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(Modifier.size(8.dp).background(accent, CircleShape))
+                            Text(
+                                "${acc.name} · 还款日",
+                                color = colors.onSurface,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            if (acc.amount > 0.005) "当前待还 $sym${String.format(Locale.US, "%.2f", acc.amount)}"
+                            else "当前已结清",
+                            color = colors.onSurfaceVariantSummary,
+                            fontSize = 12.5.sp
+                        )
+                    }
+                    if (acc.amount > 0.005) {
+                        Text(
+                            text = "一键还款",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(accent.copy(alpha = 0.14f))
+                                .clickable {
+                                    HapticUtils.tap(hostView, HapticUtils.Scope.BUTTON_ACTION)
+                                    MiuixAssetTransferActivity.startForRepayment(
+                                        context,
+                                        acc.id,
+                                        acc.amount,
+                                        "${acc.name} 还款"
+                                    )
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+            billAccounts.forEach { acc ->
+                val accent = Color(CreditCardBillingHelper.resolveBillingHighlightColorInt(acc))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(Modifier.size(8.dp).background(accent, CircleShape))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "${acc.name} · 账单日",
+                            color = colors.onSurface,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            CreditCardBillingHelper.formatRuleShortText(acc),
+                            color = colors.onSurfaceVariantSummary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
             }
         }
     }
@@ -546,19 +777,24 @@ private fun LunarDateCard(date: LocalDate, background: Color) {
 
 @Composable
 private fun MonthlySummary(
-    totals: RecordCalendarTotals,
+    monthlyTotals: RecordCalendarTotals,
+    dailyTotals: RecordCalendarTotals,
+    dayProgress: Float,
     filter: Int,
     hideOvertime: Boolean,
     onFilter: (Int) -> Unit,
     background: Color,
 ) {
     val colors = MiuixTheme.colorScheme
-    val pressColor = colors.onSurface.copy(alpha = 0.62f)
+    val density = LocalDensity.current
+    // 与资产模块 @drawable/ripple_stat_item (#331677FF) 保持完全一致的水波纹色值
+    val pressColor = Color(0x331677FF)
     val pressIndication = remember(pressColor) { RecordSummaryIndication(pressColor) }
     val displaysHours = filter == 4
     val labels = if (hideOvertime) listOf("收入", "支出", "结余") else listOf("收入", "支出", "结余", "加班")
     val filters = if (hideOvertime) listOf(1, 2, 0) else listOf(1, 2, 0, 3)
-    val values = buildList {
+
+    fun buildValues(totals: RecordCalendarTotals): List<String> = buildList {
         add(formatSummary(totals.income))
         add(formatSummary(-totals.expense, forceMinus = true))
         add(formatSummary(totals.balance))
@@ -566,6 +802,9 @@ private fun MonthlySummary(
             add(if (displaysHours) String.format(Locale.US, "%.1fh", totals.overtimeHours) else formatSummary(totals.overtimePay))
         }
     }
+
+    val monthlyValues = buildValues(monthlyTotals)
+    val dailyValues = buildValues(dailyTotals)
     val valueColors = buildList {
         add(FinanceColors.incomeRed)
         add(FinanceColors.expenseGreen)
@@ -574,6 +813,16 @@ private fun MonthlySummary(
             add(FinanceColors.warning)
         }
     }
+
+    // 纵向柔和交叉淡入淡出：告别逐帧随机小数跳动，保持标签静止、金额干净利落切换
+    val p = dayProgress.coerceIn(0f, 1f)
+    val outT = ((p - 0.04f) / 0.42f).coerceIn(0f, 1f).let { t -> t * t * (3f - 2f * t) }
+    val inT = ((p - 0.34f) / 0.46f).coerceIn(0f, 1f).let { t -> t * t * (3f - 2f * t) }
+    val monthlyAlpha = 1f - outT
+    val dailyAlpha = inT
+    val travelPx = with(density) { 6.dp.toPx() }
+    val tnumStyle = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+
     RecordSummaryCard(background) {
         Row(
             Modifier.fillMaxWidth().padding(5.dp),
@@ -592,10 +841,44 @@ private fun MonthlySummary(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(labels[index], color = colors.onSurfaceVariantSummary, fontSize = 12.sp)
-                    Text(
-                        values[index], color = valueColors[index], fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        if (monthlyAlpha > 0.005f) {
+                            Text(
+                                monthlyValues[index],
+                                color = valueColors[index],
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = tnumStyle,
+                                modifier = Modifier.graphicsLayer {
+                                    alpha = monthlyAlpha
+                                    translationY = -travelPx * outT
+                                    val s = 1f - 0.06f * outT
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                            )
+                        }
+                        if (dailyAlpha > 0.005f) {
+                            Text(
+                                dailyValues[index],
+                                color = valueColors[index],
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = tnumStyle,
+                                modifier = Modifier.graphicsLayer {
+                                    alpha = dailyAlpha
+                                    translationY = travelPx * (1f - inT)
+                                    val s = 0.94f + 0.06f * inT
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }

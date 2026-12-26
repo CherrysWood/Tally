@@ -1,8 +1,7 @@
 package com.example.budgetapp.miuix.record
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +19,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -35,7 +35,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -47,9 +50,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.example.budgetapp.database.AssetAccount
 import com.example.budgetapp.database.RenewalItem
 import com.example.budgetapp.miuix.FinanceColors
 import com.example.budgetapp.ui.CalendarMonthPagerAdapter
+import com.example.budgetapp.util.CreditCardBillingHelper
 import com.example.budgetapp.util.HapticUtils
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -116,27 +121,34 @@ internal fun CalendarWeekHeader() {
     }
 }
 
+@Immutable
+internal data class CalendarGridData(
+    val summaries: Map<LocalDate, RecordCalendarTotals>,
+    val dailyBudgets: Map<LocalDate, RecordDayBudget>,
+    val lunar: Map<LocalDate, String>,
+    val renewalItems: List<RenewalItem>,
+    val creditAccounts: List<AssetAccount> = emptyList(),
+)
+
 @Composable
 internal fun CalendarPager(
     motion: CalendarMotion,
     weekly: Boolean,
     selection: CalendarDateSelection,
     today: LocalDate,
-    summaries: Map<LocalDate, RecordCalendarTotals>,
-    dailyBudgets: Map<LocalDate, RecordDayBudget>,
-    lunar: Map<LocalDate, String>,
+    data: CalendarGridData,
     filter: Int,
-    renewalItems: List<RenewalItem>,
+    dayTransition: RecordDayDetailTransition,
     onPageDate: (LocalDate) -> Unit,
     onSelectDate: (LocalDate) -> Unit,
 ) {
     Box(Modifier.fillMaxSize()) {
         // Keep both pagers prepared so crossing the week anchor never creates an empty grid.
         CalendarPages(
-            motion, false, !weekly, selection, today, summaries, dailyBudgets, lunar, filter, renewalItems, onPageDate, onSelectDate
+            motion, false, !weekly, selection, today, data, filter, dayTransition, onPageDate, onSelectDate
         )
         CalendarPages(
-            motion, true, weekly, selection, today, summaries, dailyBudgets, lunar, filter, renewalItems, onPageDate, onSelectDate
+            motion, true, weekly, selection, today, data, filter, dayTransition, onPageDate, onSelectDate
         )
     }
 }
@@ -148,11 +160,9 @@ private fun CalendarPages(
     visible: Boolean,
     selection: CalendarDateSelection,
     today: LocalDate,
-    summaries: Map<LocalDate, RecordCalendarTotals>,
-    dailyBudgets: Map<LocalDate, RecordDayBudget>,
-    lunar: Map<LocalDate, String>,
+    data: CalendarGridData,
     filter: Int,
-    renewalItems: List<RenewalItem>,
+    dayTransition: RecordDayDetailTransition,
     onPageDate: (LocalDate) -> Unit,
     onSelectDate: (LocalDate) -> Unit,
 ) {
@@ -195,8 +205,8 @@ private fun CalendarPages(
         else referenceMonth.plusMonths(offset)
         val rows = if (weekly) 1 else monthRows(month)
         CalendarGrid(
-            motion, first, month, rows, visible, selectedDate, today, summaries, dailyBudgets, lunar, filter, renewalItems,
-            animateOutline, onSelectDate
+            motion, first, month, rows, visible, selectedDate, today, data, filter,
+            animateOutline, dayTransition, onSelectDate
         )
     }
 }
@@ -210,19 +220,26 @@ private fun CalendarGrid(
     visible: Boolean,
     selectedDate: LocalDate,
     today: LocalDate,
-    summaries: Map<LocalDate, RecordCalendarTotals>,
-    dailyBudgets: Map<LocalDate, RecordDayBudget>,
-    lunar: Map<LocalDate, String>,
+    data: CalendarGridData,
     filter: Int,
-    renewalItems: List<RenewalItem>,
     animateOutline: Boolean,
+    dayTransition: RecordDayDetailTransition,
     onSelectDate: (LocalDate) -> Unit,
 ) {
     val dates = remember(first, rows) { List(rows * 7) { first.plusDays(it.toLong()) } }
+    val renewalItems = data.renewalItems
     val renewals = remember(dates, renewalItems) {
-        dates.filterTo(hashSetOf()) { date ->
+        if (renewalItems.isEmpty()) emptySet()
+        else dates.filterTo(hashSetOf()) { date ->
             renewalItems.any { CalendarMonthPagerAdapter.isRenewalDate(it, date) }
         }
+    }
+    val creditAccounts = data.creditAccounts
+    val repaymentMap = remember(month, creditAccounts) {
+        CreditCardBillingHelper.getRepaymentMapForMonth(month.year, month.monthValue, creditAccounts)
+    }
+    val billingMap = remember(month, creditAccounts) {
+        CreditCardBillingHelper.getBillingMapForMonth(month.year, month.monthValue, creditAccounts)
     }
     val selectedRow = (dates.indexOf(selectedDate).coerceAtLeast(0)) / 7
     Layout(
@@ -232,9 +249,23 @@ private fun CalendarGrid(
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
                     repeat(7) { column ->
                         val date = dates[row * 7 + column]
+                        val selected = date == selectedDate
+                        val isToday = date == today
+                        val inMonth = YearMonth.from(date) == month
+                        val repayAccs = if (inMonth) repaymentMap[date.dayOfMonth] else null
+                        val billAccs = if (inMonth) billingMap[date.dayOfMonth] else null
+                        val repayColor = repayAccs?.firstOrNull()?.let {
+                            Color(CreditCardBillingHelper.resolveHighlightColorInt(it))
+                        }
+                        val billColor = billAccs?.firstOrNull()?.let {
+                            Color(CreditCardBillingHelper.resolveBillingHighlightColorInt(it))
+                        }
                         CalendarDay(
-                            Modifier.weight(1f), date, month, selectedDate, today, summaries[date], dailyBudgets[date],
-                            filter, lunar[date].orEmpty(), date in renewals, visible, animateOutline, onSelectDate
+                            Modifier.weight(1f), date, month, selected, isToday, date.isBefore(today),
+                            data.summaries[date], data.dailyBudgets[date],
+                            filter, data.lunar[date].orEmpty(), date in renewals,
+                            repayColor, billColor, visible,
+                            selected && !isToday && animateOutline, dayTransition, onSelectDate
                         )
                     }
                 }
@@ -259,20 +290,40 @@ private fun CalendarGrid(
     }
 }
 
+private val dayCellCorner = 11.dp
+private val dayCellShape = RoundedCornerShape(dayCellCorner)
+private val dayNumbers = Array(32) { it.toString() }
+
+@Composable
+private fun rememberSelectionOutlineProgress(selected: Boolean, isToday: Boolean, animateSelection: Boolean): Float {
+    if (!selected || isToday) return 0f
+    val anim = remember { Animatable(if (animateSelection) 0f else 1f) }
+    LaunchedEffect(Unit) {
+        if (anim.value < 1f) {
+            anim.animateTo(1f, tween(durationMillis = 220, easing = FastOutSlowInEasing))
+        }
+    }
+    return anim.value
+}
+
 @Composable
 private fun CalendarDay(
     modifier: Modifier,
     date: LocalDate,
     month: YearMonth,
-    selectedDate: LocalDate,
-    today: LocalDate,
+    selected: Boolean,
+    isToday: Boolean,
+    isBeforeToday: Boolean,
     summary: RecordCalendarTotals?,
     dailyBudget: RecordDayBudget?,
     filter: Int,
     lunar: String,
     renewal: Boolean,
+    repayHighlightColor: Color?,
+    billHighlightColor: Color?,
     visible: Boolean,
-    animateOutline: Boolean,
+    animateSelection: Boolean,
+    dayTransition: RecordDayDetailTransition,
     onSelectDate: (LocalDate) -> Unit,
 ) {
     val hostView = LocalView.current
@@ -280,9 +331,8 @@ private fun CalendarDay(
     val accent = colors.primary
     val onAccent = colors.onPrimary
     val current = YearMonth.from(date) == month
-    val selected = date == selectedDate
-    val isToday = date == today
-    val budget = dailyBudget?.takeIf { current && date.isBefore(today) }
+    val creditHighlight = if (current) (repayHighlightColor ?: billHighlightColor) else null
+    val budget = dailyBudget?.takeIf { current && isBeforeToday }
     val budgetColor = when (budget?.exceeded) {
         true -> FinanceColors.incomeRed.copy(alpha = 0.22f)
         false -> FinanceColors.expenseGreen.copy(alpha = 0.22f)
@@ -296,7 +346,15 @@ private fun CalendarDay(
         else -> summary?.balance
     } ?: 0.0
     val showAmount = abs(amount) > 0.001
+    val creditTagText = when {
+        !current -> ""
+        repayHighlightColor != null && billHighlightColor != null -> "账/还"
+        repayHighlightColor != null -> "还款"
+        billHighlightColor != null -> "账单"
+        else -> ""
+    }
     val secondary = when {
+        !showAmount && creditTagText.isNotEmpty() -> creditTagText
         !showAmount -> lunar
         filter == 4 -> String.format(Locale.US, "%.1fh", amount)
         else -> String.format(Locale.US, "%.2f", amount).let { if (it.length <= 6) it else it.substringBefore('.') }
@@ -310,37 +368,32 @@ private fun CalendarDay(
     val secondaryColor = when {
         isToday -> onAccent
         !current -> colors.onSurface.copy(alpha = 0.32f)
+        !showAmount && creditHighlight != null -> creditHighlight
         !showAmount -> colors.onSurfaceVariantSummary
         filter == 3 -> FinanceColors.warning
         filter == 4 -> accent
         amount > 0 -> FinanceColors.incomeRed
         else -> FinanceColors.expenseGreen
     }
-    val corner = 11.dp
-    val shape = RoundedCornerShape(corner)
-    val outlineTarget = if (selected && !isToday) 1f else 0f
-    val animateSelection = outlineTarget > 0f && animateOutline
-    val animatedOutline by animateFloatAsState(
-        targetValue = outlineTarget,
-        animationSpec = if (animateSelection) tween(durationMillis = 220, easing = FastOutSlowInEasing) else snap(),
-        label = "calendarDateOutline"
-    )
+    val outlineProgress = rememberSelectionOutlineProgress(selected, isToday, animateSelection)
+    val dayNumberText = dayNumbers.getOrElse(date.dayOfMonth) { date.dayOfMonth.toString() }
     Box(
         modifier.fillMaxSize().padding(horizontal = 3.dp, vertical = 3.dp)
-            .clip(shape)
+            .clip(dayCellShape)
             .then(
                 when {
                     isToday -> Modifier.background(accent.copy(alpha = if (current) 1f else 0.56f))
+                    creditHighlight != null && !selected -> Modifier.background(creditHighlight.copy(alpha = 0.16f))
                     budget == null && renewal && !selected -> Modifier.background(accent.copy(alpha = 0.12f))
                     else -> Modifier
                 }
             )
             .drawWithContent {
-                val progress = if (animateSelection) animatedOutline else outlineTarget
+                val progress = outlineProgress
                 val selectionScale = 0.88f + 0.12f * progress
                 val cellScale = if (budget != null && !selected) 1f else selectionScale
-                val cornerRadiusPx = corner.toPx()
-                if (budget != null) {
+                val cornerRadiusPx = dayCellCorner.toPx()
+                if (budget != null && creditHighlight == null) {
                     scale(cellScale) {
                         drawRoundRect(color = budgetColor, cornerRadius = CornerRadius(cornerRadiusPx))
                     }
@@ -379,7 +432,9 @@ private fun CalendarDay(
             ),
         contentAlignment = Alignment.TopCenter
     ) {
-        if (renewal && budget != null) {
+        if (creditHighlight != null) {
+            Box(Modifier.align(Alignment.TopEnd).padding(4.dp).size(5.dp).background(creditHighlight, CircleShape))
+        } else if (renewal && budget != null) {
             Box(Modifier.align(Alignment.TopEnd).padding(5.dp).size(4.dp).background(accent, CircleShape))
         }
         Column(
@@ -387,7 +442,28 @@ private fun CalendarDay(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(1.dp)
         ) {
-            Text(date.dayOfMonth.toString(), color = primaryColor, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+            val hideFlyingDay = visible && dayTransition.isActive &&
+                date == dayTransition.targetDate && !dayTransition.showSettledDayText
+            Text(
+                dayNumberText,
+                modifier = Modifier
+                    .onGloballyPositioned { coords ->
+                        if (visible && selected && !dayTransition.isActive) {
+                            val rect = coords.boundsInWindow()
+                            if (rect.width > 0f && rect.height > 0f) {
+                                dayTransition.dayStartPosInWindow = rect.topLeft
+                                dayTransition.dayStartSizePx = rect.size
+                                dayTransition.dayStartColor = primaryColor
+                            }
+                        }
+                    }
+                    .then(
+                        if (hideFlyingDay) Modifier.graphicsLayer { alpha = 0f } else Modifier
+                    ),
+                color = primaryColor,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 18.sp
+            )
             if (secondary.isNotEmpty()) {
                 Text(
                     secondary, color = secondaryColor, fontSize = 11.sp,

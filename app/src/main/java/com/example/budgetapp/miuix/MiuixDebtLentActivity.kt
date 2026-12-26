@@ -54,7 +54,7 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.ViewModelProvider
 import com.example.budgetapp.database.AssetAccount
 import com.example.budgetapp.database.Transaction
-import com.example.budgetapp.ui.InstallmentDetailActivity
+import com.example.budgetapp.util.CreditCardBillingHelper
 import com.example.budgetapp.util.HapticUtils
 import com.example.budgetapp.util.ThemeConfig
 import com.example.budgetapp.viewmodel.FinanceViewModel
@@ -88,13 +88,22 @@ class MiuixDebtLentActivity : ComponentActivity() {
 
         viewModel = ViewModelProvider(this)[FinanceViewModel::class.java]
         val mode = intent.getIntExtra(EXTRA_MODE, MODE_LENT)
+        val sourceBounds = CardSourceBounds.readFromIntent(intent)
 
         setContent {
-            MiuixDebtLentRoot(
-                mode = mode,
-                viewModel = viewModel,
-                onFinish = { finish() }
-            )
+            MiuixCardExpandContainer(
+                sourceBounds = sourceBounds,
+                onDismissed = {
+                    finish()
+                    CardSourceBounds.disableActivityTransition(this, isOpen = false)
+                }
+            ) { controller ->
+                MiuixDebtLentRoot(
+                    mode = mode,
+                    viewModel = viewModel,
+                    onFinish = { controller.dismiss() }
+                )
+            }
         }
     }
 
@@ -103,12 +112,30 @@ class MiuixDebtLentActivity : ComponentActivity() {
         const val MODE_LIABILITY = 1
         const val MODE_LENT = 2
 
+        private fun findActivity(context: Context?): android.app.Activity? {
+            var cur = context
+            while (cur is android.content.ContextWrapper) {
+                if (cur is android.app.Activity) return cur
+                cur = cur.baseContext
+            }
+            return cur as? android.app.Activity
+        }
+
         @JvmStatic
         fun start(context: Context, mode: Int) {
+            startFromBounds(context, mode, null)
+        }
+
+        @JvmStatic
+        fun startFromBounds(context: Context, mode: Int, bounds: CardSourceBounds?) {
             val intent = Intent(context, MiuixDebtLentActivity::class.java).apply {
                 putExtra(EXTRA_MODE, mode)
+                bounds?.writeToIntent(this)
             }
             context.startActivity(intent)
+            findActivity(context)?.let { act ->
+                CardSourceBounds.disableActivityTransition(act, isOpen = true)
+            }
         }
     }
 }
@@ -246,6 +273,15 @@ private fun MiuixDebtLentRoot(
     }
 }
 
+private fun resolveDisplayCurrencySymbol(
+    enableCurrency: Boolean,
+    defaultSymbol: String,
+    itemSymbol: String? = null
+): String {
+    if (!enableCurrency) return ""
+    return if (!itemSymbol.isNullOrEmpty()) itemSymbol else defaultSymbol
+}
+
 @Composable
 private fun DebtLentOverviewScreen(
     mode: Int,
@@ -257,13 +293,12 @@ private fun DebtLentOverviewScreen(
     val hostView = LocalView.current
     val isLiability = mode == MiuixDebtLentActivity.MODE_LIABILITY
     val title = if (isLiability) "负债" else "借出"
-    val isDark = ThemeConfig.isMiuixEffectiveDark(context)
+    val appPrefs = remember { context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE) }
+    val enableCurrency = remember { appPrefs.getBoolean("enable_currency", false) }
+    val defaultCurrencySymbol = remember { appPrefs.getString("default_currency_symbol", "¥") ?: "¥" }
+    val totalSym = resolveDisplayCurrencySymbol(enableCurrency, defaultCurrencySymbol)
 
-    val pendingColor = if (isLiability) {
-        if (isDark) Color(0xFF4CAF50) else Color(0xFF2E7D32)
-    } else {
-        if (isDark) Color(0xFFFF6B6B) else Color(0xFFD32F2F)
-    }
+    val pendingColor = if (isLiability) FinanceColors.expenseGreen else FinanceColors.incomeRed
 
     val filterTabs = remember { listOf("全部", "未结清", "已结清") }
     var filterIndex by remember { mutableIntStateOf(0) }
@@ -323,10 +358,11 @@ private fun DebtLentOverviewScreen(
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary
                         )
                         Text(
-                            text = "¥${String.format(Locale.US, "%.2f", totalRemaining)}",
+                            text = "$totalSym${String.format(Locale.US, "%.2f", totalRemaining)}",
                             fontSize = 30.sp,
                             fontWeight = FontWeight.Bold,
-                            color = pendingColor
+                            color = pendingColor,
+                            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -366,7 +402,7 @@ private fun DebtLentOverviewScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "暂无${title}记录，点击右上角可快速添加",
+                                text = "暂无${title}记录，点击右上角「+」可快速添加",
                                 fontSize = 14.sp,
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary
                             )
@@ -376,7 +412,7 @@ private fun DebtLentOverviewScreen(
             } else {
                 items(filteredStats, key = { it.account.id }) { item ->
                     val acc = item.account
-                    val sym = if (!acc.currencySymbol.isNullOrEmpty()) acc.currencySymbol else "¥"
+                    val sym = resolveDisplayCurrencySymbol(enableCurrency, defaultCurrencySymbol, acc.currencySymbol)
                     val isInstallment = acc.type == 4
                     val typeTag = when (acc.type) {
                         4 -> "分期"
@@ -468,7 +504,8 @@ private fun DebtLentOverviewScreen(
                                         text = "$sym${String.format(Locale.US, "%.2f", item.remaining)}",
                                         fontSize = 24.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (item.isSettled) settledColor else pendingColor
+                                        color = if (item.isSettled) settledColor else pendingColor,
+                                        style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
                                     )
                                 }
                                 if (item.settledAmount > 0.005 || isInstallment) {
@@ -484,6 +521,53 @@ private fun DebtLentOverviewScreen(
                                 }
                             }
 
+                            // 信用账单与还款日状态区（仅启用账单日/还款日的负债账户显示）
+                            val billingSummary = remember(acc, item.relatedTransactions) {
+                                if (isLiability && acc.hasCreditBillingConfig()) {
+                                    CreditCardBillingHelper.computeAccountSummary(acc, item.relatedTransactions)
+                                } else {
+                                    null
+                                }
+                            }
+                            if (billingSummary != null) {
+                                val highlightColor = Color(CreditCardBillingHelper.resolveHighlightColorInt(acc))
+                                val countdownLabel = when {
+                                    billingSummary.isSettledCurrentBill ->
+                                        "本期已结清 · 下次出账 ${billingSummary.nextBillingDate.monthValue}月${billingSummary.nextBillingDate.dayOfMonth}日"
+                                    billingSummary.daysUntilRepayment == 0 ->
+                                        "今日还款日（${billingSummary.nextRepaymentDate.monthValue}月${billingSummary.nextRepaymentDate.dayOfMonth}日）"
+                                    else ->
+                                        "距还款 ${billingSummary.daysUntilRepayment} 天（${billingSummary.nextRepaymentDate.monthValue}月${billingSummary.nextRepaymentDate.dayOfMonth}日）"
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(highlightColor.copy(alpha = 0.11f))
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = countdownLabel,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = highlightColor
+                                    )
+                                    val detailLine = buildString {
+                                        append("本期应还 $sym${String.format(Locale.US, "%.2f", billingSummary.statementDue)}")
+                                        append(" · 下期未出 $sym${String.format(Locale.US, "%.2f", billingSummary.unbilledAmount)}")
+                                        if (billingSummary.creditLimit > 0.0) {
+                                            append(" · 可用 $sym${String.format(Locale.US, "%.2f", billingSummary.availableCredit)}")
+                                        }
+                                    }
+                                    Text(
+                                        text = detailLine,
+                                        fontSize = 11.5.sp,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                    )
+                                }
+                            }
+
                             // 进度条
                             Box(
                                 modifier = Modifier
@@ -492,7 +576,11 @@ private fun DebtLentOverviewScreen(
                                     .clip(RoundedCornerShape(3.dp))
                                     .background(MiuixTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f))
                             ) {
-                                val fraction = item.progress.coerceIn(0f, 1f)
+                                val fraction = (if (billingSummary != null && billingSummary.creditLimit > 0.0) {
+                                    billingSummary.usageRatio
+                                } else {
+                                    item.progress
+                                }).coerceIn(0f, 1f)
                                 if (fraction > 0f) {
                                     Box(
                                         modifier = Modifier
@@ -516,12 +604,43 @@ private fun DebtLentOverviewScreen(
                                     fontSize = 12.sp,
                                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary
                                 )
-                                Text(
-                                    text = "查看账单 ›",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MiuixTheme.colorScheme.primary
-                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (billingSummary != null && item.remaining > 0.005) {
+                                        val repayAmount = if (billingSummary.statementDue > 0.005) {
+                                            billingSummary.statementDue
+                                        } else {
+                                            item.remaining
+                                        }
+                                        Text(
+                                            text = "一键还款",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MiuixTheme.colorScheme.primary,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
+                                                .clickable {
+                                                    HapticUtils.tap(hostView, HapticUtils.Scope.BUTTON_ACTION)
+                                                    MiuixAssetTransferActivity.startForRepayment(
+                                                        context,
+                                                        acc.id,
+                                                        repayAmount,
+                                                        "${acc.name ?: "信用账户"} 还款"
+                                                    )
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = "查看账单 ›",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MiuixTheme.colorScheme.primary
+                                    )
+                                }
                             }
                         }
                     }
@@ -544,10 +663,12 @@ private fun DebtLentDetailScreen(
     val account = stats.account
     val isLiability = mode == MiuixDebtLentActivity.MODE_LIABILITY
     val isInstallment = account.type == 4
-    val sym = if (!account.currencySymbol.isNullOrEmpty()) account.currencySymbol else "¥"
-    val isDark = ThemeConfig.isMiuixEffectiveDark(context)
-    val incomeColor = if (isDark) Color(0xFFFF6B6B) else Color(0xFFD32F2F)
-    val expenseColor = if (isDark) Color(0xFF4CAF50) else Color(0xFF2E7D32)
+    val appPrefs = remember { context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE) }
+    val enableCurrency = remember { appPrefs.getBoolean("enable_currency", false) }
+    val defaultCurrencySymbol = remember { appPrefs.getString("default_currency_symbol", "¥") ?: "¥" }
+    val sym = resolveDisplayCurrencySymbol(enableCurrency, defaultCurrencySymbol, account.currencySymbol)
+    val incomeColor = FinanceColors.incomeRed
+    val expenseColor = FinanceColors.expenseGreen
     val sdfFull = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA) }
 
     // 快捷还款 / 收款弹窗状态
@@ -648,7 +769,8 @@ private fun DebtLentDetailScreen(
                             text = "$sym${String.format(Locale.US, "%.2f", stats.remaining)}",
                             fontSize = 28.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (isLiability) expenseColor else incomeColor
+                            color = if (isLiability) expenseColor else incomeColor,
+                            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -677,10 +799,7 @@ private fun DebtLentDetailScreen(
                                     text = "分期还款明细",
                                     onClick = {
                                         HapticUtils.tap(hostView)
-                                        val intent = Intent(context, InstallmentDetailActivity::class.java).apply {
-                                            putExtra("asset_id", account.id)
-                                        }
-                                        context.startActivity(intent)
+                                        MiuixInstallmentDetailActivity.start(context, account.id)
                                     },
                                     colors = ButtonDefaults.textButtonColorsPrimary(),
                                     modifier = Modifier.weight(1f)
@@ -737,7 +856,7 @@ private fun DebtLentDetailScreen(
                 }
             } else {
                 items(stats.relatedTransactions, key = { it.id }) { tx ->
-                    val txSym = if (!tx.currencySymbol.isNullOrEmpty()) tx.currencySymbol else "¥"
+                    val txSym = resolveDisplayCurrencySymbol(enableCurrency, defaultCurrencySymbol, tx.currencySymbol)
                     val amountPrefix = when (tx.type) {
                         1 -> "+"
                         0 -> "-"
@@ -811,7 +930,8 @@ private fun DebtLentDetailScreen(
                                 text = "$amountPrefix$txSym${String.format(Locale.US, "%.2f", abs(tx.amount))}",
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = amountColor
+                                color = amountColor,
+                                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
                             )
                         }
                     }
@@ -819,45 +939,44 @@ private fun DebtLentDetailScreen(
             }
         }
 
-        // 快捷还款 / 收款弹窗
-        if (showQuickSettleDialog.value) {
-            val actionTitle = if (isLiability) "记一笔还款" else "记一笔收款"
-            val assetDropdownLabel = if (isLiability) "付款账户" else "收款账户"
-            val assetNames = normalAssets.map { a ->
-                val s = if (!a.currencySymbol.isNullOrEmpty()) a.currencySymbol else "¥"
-                "${a.name} ($s${String.format(Locale.US, "%.2f", a.amount)})"
-            }
+        // 快捷还款 / 收款弹窗（常驻 WindowDialog 以保留原生退场动画）
+        val actionTitle = if (isLiability) "记一笔还款" else "记一笔收款"
+        val assetDropdownLabel = if (isLiability) "付款账户" else "收款账户"
+        val assetNames = normalAssets.map { a ->
+            val s = resolveDisplayCurrencySymbol(enableCurrency, defaultCurrencySymbol, a.currencySymbol)
+            "${a.name} ($s${String.format(Locale.US, "%.2f", a.amount)})"
+        }
 
-            WindowDialog(
-                show = showQuickSettleDialog,
-                title = actionTitle,
-                summary = if (isLiability) "从资产账户向「${account.name}」还款" else "从「${account.name}」收回款项至资产账户",
-                onDismissRequest = { showQuickSettleDialog.value = false }
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (assetNames.isNotEmpty()) {
-                        MiuixSubPageCard(modifier = Modifier.fillMaxWidth()) {
-                            SuperDropdown(
-                                title = assetDropdownLabel,
-                                items = assetNames,
-                                selectedIndex = selectedNormalIdx.coerceIn(0, assetNames.lastIndex),
-                                onSelectedIndexChange = { selectedNormalIdx = it }
-                            )
-                        }
-                    } else {
-                        Text(
-                            text = "请先在资产模块添加至少一个普通资产账户",
-                            fontSize = 13.sp,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+        WindowDialog(
+            show = showQuickSettleDialog,
+            title = actionTitle,
+            summary = if (isLiability) "从资产账户向「${account.name}」还款" else "从「${account.name}」收回款项至资产账户",
+            onDismissRequest = { showQuickSettleDialog.value = false }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (assetNames.isNotEmpty()) {
+                    MiuixSubPageCard(modifier = Modifier.fillMaxWidth()) {
+                        SuperDropdown(
+                            title = assetDropdownLabel,
+                            items = assetNames,
+                            selectedIndex = selectedNormalIdx.coerceIn(0, assetNames.lastIndex),
+                            onSelectedIndexChange = { selectedNormalIdx = it }
                         )
                     }
+                } else {
+                    Text(
+                        text = "请先在资产模块添加至少一个普通资产账户",
+                        fontSize = 13.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    )
+                }
 
-                    TextField(
-                        value = settleAmountText,
-                        onValueChange = { s ->
-                            val sb = StringBuilder()
-                            var dot = false
-                            for (c in s) {
+                TextField(
+                    value = settleAmountText,
+                    onValueChange = { s ->
+                        val sb = StringBuilder()
+                        var dot = false
+                        for (c in s) {
                                 if (c in '0'..'9') sb.append(c)
                                 else if (c == '.' && !dot) {
                                     dot = true
@@ -867,7 +986,7 @@ private fun DebtLentDetailScreen(
                             }
                             settleAmountText = sb.toString()
                         },
-                        label = "${if (isLiability) "还款" else "收款"}金额 ($sym)",
+                        label = if (sym.isNotEmpty()) "${if (isLiability) "还款" else "收款"}金额 ($sym)" else "${if (isLiability) "还款" else "收款"}金额",
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.fillMaxWidth()
@@ -924,7 +1043,6 @@ private fun DebtLentDetailScreen(
                 }
             }
         }
-    }
 
         // 全屏多图查看器
         if (showPhotoGallery && validPhotos.isNotEmpty()) {

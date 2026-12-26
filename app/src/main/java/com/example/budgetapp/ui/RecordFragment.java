@@ -381,6 +381,42 @@ public class RecordFragment extends Fragment {
                 selectedDate = date;
                 adapter.setSelectedDate(date, currentMonth);
 
+                // 若当日为信用卡/花呗/白条账单日或还款日，给出轻量应用内提示
+                if (cachedAssets != null && !cachedAssets.isEmpty()) {
+                    java.util.Map<Integer, List<AssetAccount>> repayMap =
+                            com.example.budgetapp.util.CreditCardBillingHelper.getRepaymentMapForMonth(
+                                    date.getYear(), date.getMonthValue(), cachedAssets);
+                    java.util.Map<Integer, List<AssetAccount>> billMap =
+                            com.example.budgetapp.util.CreditCardBillingHelper.getBillingMapForMonth(
+                                    date.getYear(), date.getMonthValue(), cachedAssets);
+                    List<AssetAccount> dueList = repayMap.get(date.getDayOfMonth());
+                    List<AssetAccount> billList = billMap.get(date.getDayOfMonth());
+                    StringBuilder sb = new StringBuilder();
+                    if (dueList != null && !dueList.isEmpty()) {
+                        sb.append("还款日：");
+                        for (int i = 0; i < dueList.size(); i++) {
+                            AssetAccount acc = dueList.get(i);
+                            if (i > 0) sb.append("、");
+                            sb.append(acc.name);
+                            if (acc.amount > 0.005) {
+                                String sym = (acc.currencySymbol != null && !acc.currencySymbol.isEmpty()) ? acc.currencySymbol : "¥";
+                                sb.append(String.format(java.util.Locale.CHINA, "（待还 %s%.2f）", sym, acc.amount));
+                            }
+                        }
+                    }
+                    if (billList != null && !billList.isEmpty()) {
+                        if (sb.length() > 0) sb.append(" | ");
+                        sb.append("账单日：");
+                        for (int i = 0; i < billList.size(); i++) {
+                            if (i > 0) sb.append("、");
+                            sb.append(billList.get(i).name);
+                        }
+                    }
+                    if (sb.length() > 0) {
+                        Toast.makeText(requireContext(), sb.toString(), Toast.LENGTH_SHORT).show();
+                    }
+                }
+
                 // 立即刷新预算卡片 (保留高性能的 getRangeTransactions)
                 List<Transaction> currentList = viewModel.getRangeTransactions().getValue();
                 if (currentList != null) {
@@ -389,6 +425,11 @@ public class RecordFragment extends Fragment {
             }
         });
         adapter.setRenewalItems(assistantConfig.getRenewalList());
+        List<AssetAccount> initialAssets = viewModel.getAllAssets().getValue();
+        if (initialAssets != null && !initialAssets.isEmpty()) {
+            cachedAssets = initialAssets;
+            adapter.setCreditAccounts(initialAssets, currentMonth);
+        }
         calendarPager.setAdapter(adapter);
         calendarPager.setCurrentItem(CalendarMonthPagerAdapter.CENTER_POSITION, false);
 
@@ -531,12 +572,21 @@ public class RecordFragment extends Fragment {
         viewModel.getAllAssets().observe(getViewLifecycleOwner(), assets -> {
             if (assets != null) {
                 cachedAssets = assets;
+                if (adapter != null) {
+                    adapter.setCreditAccounts(assets, currentMonth);
+                }
                 if (currentDetailAdapter != null) {
                     currentDetailAdapter.setAssets(assets);
                 }
                 if (billSliderAdapter != null) {
                     billSliderAdapter.setAssets(assets);
                 }
+            }
+        });
+
+        viewModel.getEffectiveLedgerId().observe(getViewLifecycleOwner(), ledgerId -> {
+            if (adapter != null) {
+                adapter.invalidateCacheAndPrefetch(currentMonth);
             }
         });
 
@@ -1609,6 +1659,9 @@ public class RecordFragment extends Fragment {
 
                 Transaction transaction = new Transaction(ts, 1, "加班", totalAmount);
                 transaction.note = String.format("时长: %s小时, 时薪: %s", durationStr, rateStr);
+                transaction.ledgerId = com.example.budgetapp.util.LedgerManager.resolveInAppDefaultTargetLedgerId(
+                        requireContext(), viewModel.getAllLedgers().getValue()
+                );
 
                 viewModel.addTransaction(transaction);
                 com.example.budgetapp.util.BookkeepingToastHelper.show(
@@ -1677,6 +1730,16 @@ public class RecordFragment extends Fragment {
         EditText etRemark = dialogView.findViewById(R.id.et_remark);
         EditText etNote = dialogView.findViewById(R.id.et_note);
         Spinner spAsset = dialogView.findViewById(R.id.sp_asset);
+
+        // 【多账本】在资产选择器上方动态挂载物理账本选择器（多账本开启时显示，不含总账本）
+        final com.example.budgetapp.util.LedgerSpinnerHelper.Binding ledgerBinding =
+                com.example.budgetapp.util.LedgerSpinnerHelper.attachAboveAnchor(
+                        requireContext(),
+                        requireContext().getApplicationContext(),
+                        spAsset,
+                        true,
+                        existingTransaction != null ? existingTransaction.ledgerId : 0L
+                );
 
         // 【新增】绑定对象输入框
         EditText etTargetObject = dialogView.findViewById(R.id.et_target_object);
@@ -2265,6 +2328,41 @@ public class RecordFragment extends Fragment {
 
                     // 【新增】保存不计入预算的状态
                     t.excludeFromBudget = isExcludedFromBudget[0];
+                    long selectedLedgerId = ledgerBinding.getSelectedLedgerId();
+                    if (selectedLedgerId > 0L) {
+                        t.ledgerId = selectedLedgerId;
+                    }
+
+                    // AA 账本快捷入账分流：默认自己买单 + 全员均摊，写入 split_expenses 并触发同步
+                    if (ledgerBinding.isSelectedAaLedger()) {
+                        if (type != 0) {
+                            Toast.makeText(getContext(), "AA 账本仅支持记录支出", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        final Context appCtx = requireContext().getApplicationContext();
+                        final long aaLedgerId = selectedLedgerId;
+                        final String aaCat = category;
+                        final String aaSub = selectedSubCategory[0];
+                        final String aaNote = noteContent;
+                        final String aaRemark = userRemark;
+                        final long aaTs = ts;
+                        AppDatabase.databaseWriteExecutor.execute(() -> {
+                            com.example.budgetapp.aa.AaQuickRecordHelper.QuickAaInsertResult res =
+                                    com.example.budgetapp.aa.AaQuickRecordHelper.insertQuickAaExpenseSync(
+                                            appCtx, aaLedgerId, amount, aaCat, aaSub, aaNote, aaRemark, aaTs
+                                    );
+                            if (res != null && getActivity() != null) {
+                                String tip = String.format(
+                                        Locale.CHINA,
+                                        "[AA·%s] 已记入 %.2f（%s买单·%d人均摊）",
+                                        res.getLedgerName(), amount, res.getPayerName(), res.getMemberCount()
+                                );
+                                getActivity().runOnUiThread(() -> Toast.makeText(appCtx, tip, Toast.LENGTH_SHORT).show());
+                            }
+                        });
+                        dialog.dismiss();
+                        return;
+                    }
 
                     // 使用事务保证账单和多资产同步更新
                     final int finalAssetId = selectedAssetId;
@@ -2273,6 +2371,9 @@ public class RecordFragment extends Fragment {
 
                     AppDatabase.databaseWriteExecutor.execute(() -> {
                         AppDatabase db = AppDatabase.getDatabase(getContext());
+                        if (t.ledgerId <= 0L) {
+                            t.ledgerId = com.example.budgetapp.util.LedgerManager.resolveInAppDefaultTargetLedgerIdSync(getContext());
+                        }
                         db.runInTransaction(() -> {
                             // a. 插入流水
                             db.transactionDao().insert(t);
@@ -2377,8 +2478,10 @@ public class RecordFragment extends Fragment {
                     updateT.photoPath = currentPhotoPath[0];
                     updateT.targetObject = targetObj;
 
-                    // 【新增】更新不计入预算的状态
+                    // 【新增】更新不计入预算的状态与归属账本
                     updateT.excludeFromBudget = isExcludedFromBudget[0];
+                    long selectedLedgerId = ledgerBinding.getSelectedLedgerId();
+                    updateT.ledgerId = selectedLedgerId > 0L ? selectedLedgerId : existingTransaction.ledgerId;
 
                     viewModel.updateTransactionWithAssetSync(existingTransaction, updateT);
                 }

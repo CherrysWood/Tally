@@ -44,24 +44,14 @@ public class MyApplication extends Application {
 
         // 0. 启动全局应用日志采集与崩溃捕获（零侵入收集本进程 Logcat 与未捕获异常）
         com.example.budgetapp.util.AutoTrackLogManager.init(this);
+        // 统一强制切换至 Miuix 主题（兼容旧版本升级迁移）
+        com.example.budgetapp.util.ThemeConfig.ensureMiuixMode(this);
 
         // 1. 注册 Shizuku 事件监听
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener);
         Shizuku.addRequestPermissionResultListener(permissionResultListener);
 
-        // 2. 启动守护 Worker
-        AccessibilityGuardWorker.startPeriodicWork(this);
-
-        // 3. 【向量分类】模型预热 + 消费上次遗留的学习队列（失败静默，不影响启动）
-        try {
-            if (com.example.budgetapp.vector.VectorConfig.isEnabled(this)) {
-                com.example.budgetapp.vector.BgeEmbedder.get(this).warmUpAsync();
-                com.example.budgetapp.vector.VectorLearningQueue.get(this).resumePending();
-            }
-        } catch (Throwable ignored) {
-        }
-
-        // 1. 监听系统锁屏广播（一旦屏幕熄灭，就将状态改为未解锁）
+        // 2. 监听系统锁屏广播（一旦屏幕熄灭，就将状态改为未解锁）
         IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
         registerReceiver(new BroadcastReceiver() {
             @Override
@@ -72,7 +62,7 @@ public class MyApplication extends Application {
             }
         }, filter);
 
-        // 2. 全局监听所有页面的生命周期，自动拦截未解锁状态
+        // 3. 全局监听所有页面的生命周期，自动拦截未解锁状态
         registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
             @Override
             public void onActivityCreated(Activity activity, Bundle savedInstanceState) {}
@@ -110,7 +100,32 @@ public class MyApplication extends Application {
             @Override
             public void onActivityDestroyed(Activity activity) {}
         });
-    
+
+        // 4. 首帧优先策略：将非首帧必需的后台初始化（守护 Worker、向量模型预热、周期记账、活期计息）
+        //    延后到主线程空闲且首帧完成后执行，显著缩短冷启动耗时、避免与首屏渲染争抢 CPU/IO
+        android.os.Looper.myQueue().addIdleHandler(() -> {
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                    this::runDeferredBackgroundInit,
+                    1200L
+            );
+            return false;
+        });
+    }
+
+    private void runDeferredBackgroundInit() {
+        // 启动守护 Worker 与周期记账定时任务
+        AccessibilityGuardWorker.startPeriodicWork(this);
+        scheduleRecurringTransactionWorker();
+
+        // 【向量分类】模型预热 + 消费上次遗留的学习队列（失败静默，不影响启动）
+        try {
+            if (com.example.budgetapp.vector.VectorConfig.isEnabled(this)) {
+                com.example.budgetapp.vector.BgeEmbedder.get(this).warmUpAsync();
+                com.example.budgetapp.vector.VectorLearningQueue.get(this).resumePending();
+            }
+        } catch (Throwable ignored) {
+        }
+
         // 检查是否有活期理财资产，自动安排每日计息闹钟
         com.example.budgetapp.database.AppDatabase.databaseWriteExecutor.execute(() -> {
             try {
@@ -127,9 +142,6 @@ public class MyApplication extends Application {
             } catch (Exception ignored) {
             }
         });
-
-        // 【周期记账】初始化WorkManager定时任务
-         scheduleRecurringTransactionWorker();
     }
 
     /**

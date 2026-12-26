@@ -20,15 +20,20 @@ public class TransactionDraftMapper {
         TransactionDraft draft = new TransactionDraft();
         
         // 检查是否为转账
-        draft.isTransfer = object.optBoolean("isTransfer", false);
-        
         draft.type = normalizeType(object.opt("type"));
+        draft.isTransfer = object.optBoolean("isTransfer", false) || draft.type == 2;
         draft.amount = Math.max(0d, object.optDouble("amount", 0d));
         draft.note = firstNonEmpty(
                 object.optString("note", ""),
                 object.optString("remark", ""),
                 object.optString("description", "")
         );
+        draft.targetObject = firstNonEmpty(
+                object.optString("targetObject", ""),
+                object.optString("target", ""),
+                object.optString("person", "")
+        );
+        draft.tags = parseTagsField(object, draft.note);
 
         // === 修改时间解析逻辑开始 ===
         long parsedDate = System.currentTimeMillis(); // 默认当前时间
@@ -61,14 +66,17 @@ public class TransactionDraftMapper {
             draft.fromAsset = firstNonEmpty(
                     object.optString("fromAsset", ""),
                     object.optString("sourceAsset", ""),
+                    object.optString("from_account", ""),
                     object.optString("from", "")
             );
             draft.toAsset = firstNonEmpty(
                     object.optString("toAsset", ""),
                     object.optString("destinationAsset", ""),
+                    object.optString("to_account", ""),
                     object.optString("to", "")
             );
             draft.discount = Math.max(0d, object.optDouble("discount", 0d));
+            draft.transferFee = Math.max(0d, firstPositiveDouble(object, "transferFee", "transfer_fee", "fee", "serviceFee"));
             
             // 解析转出和转入资产ID
             draft.fromAssetId = resolveAssetId(context, draft.fromAsset, "");
@@ -84,8 +92,24 @@ public class TransactionDraftMapper {
                 draft.note = draft.fromAsset + " -> " + draft.toAsset;
             }
             
-            // 转账不关联单一资产账户
-            draft.assetId = 0;
+            // 同步写入转出资产 ID，便于统一持久化
+            draft.assetId = draft.fromAssetId;
+        } else if (draft.type == 3 || draft.type == 4) {
+            // 借入(3) / 借出(4)
+            draft.category = (draft.type == 3) ? "借入" : "借出";
+            draft.subCategory = "";
+            String rawAsset = firstNonEmpty(
+                    object.optString("asset", ""),
+                    object.optString("assetName", ""),
+                    object.optString("account", ""),
+                    object.optString("paymentAccount", "")
+            );
+            draft.assetId = resolveAssetId(context, rawAsset, draft.note);
+            if (draft.targetObject.isEmpty() && !draft.note.isEmpty()) {
+                draft.targetObject = draft.note;
+            } else if (draft.note.isEmpty() && !draft.targetObject.isEmpty()) {
+                draft.note = draft.targetObject;
+            }
         } else {
             // 普通记账逻辑
             String rawCategory = firstNonEmpty(
@@ -128,20 +152,26 @@ public class TransactionDraftMapper {
         String fallback = findFallbackCategory(primaryCategories);
 
         CategoryMatch preferredPrimary = matchPrimary(primaryCategories, rawCategory);
-        CategoryMatch matchedSubCategory = matchSubCategoryAcrossAll(context, primaryCategories, rawSubCategory, preferredPrimary == null ? null : preferredPrimary.value);
+
+        // 1. 若 AI 已给出明确的一级分类（如 "医疗"、"教育"、"购物"）：
+        //    只在【该一级分类内部】匹配 rawSubCategory，绝不跨大类劫持（防止 "工具" 误命中 "数码 / AI 工具"），
+        //    也绝不拿 rawCategory 本身去凑二级分类（防止 "医疗" 误命中 "医疗 / 医疗器械"）。
+        if (preferredPrimary != null) {
+            draft.category = preferredPrimary.value;
+            String matchedSub = matchSubCategory(context, preferredPrimary.value, rawSubCategory);
+            draft.subCategory = matchedSub;
+            return;
+        }
+
+        // 2. 仅当 AI 给出的 rawCategory 不是有效一级分类（例如直接填了二级名 "文具耗材"）时，才跨类查找二级分类
+        CategoryMatch matchedSubCategory = matchSubCategoryAcrossAll(context, primaryCategories, rawSubCategory, null);
         if (matchedSubCategory == null) {
-            matchedSubCategory = matchSubCategoryAcrossAll(context, primaryCategories, rawCategory, preferredPrimary == null ? null : preferredPrimary.value);
+            matchedSubCategory = matchSubCategoryAcrossAll(context, primaryCategories, rawCategory, null);
         }
 
         if (matchedSubCategory != null) {
             draft.category = matchedSubCategory.parent;
             draft.subCategory = matchedSubCategory.value;
-            return;
-        }
-
-        if (preferredPrimary != null) {
-            draft.category = preferredPrimary.value;
-            draft.subCategory = "";
             return;
         }
 
@@ -284,7 +314,10 @@ public class TransactionDraftMapper {
                 continue;
             }
             String normalized = normalize(subCategory);
-            if (normalized.contains(normalizedRaw) || normalizedRaw.contains(normalized)) {
+            // 仅当输入长度 >= 2 且不是过短的宽泛词时才允许模糊包含匹配，避免 "工具" 误匹配 "AI 工具"
+            if (normalizedRaw.length() >= 2 && normalized.length() >= 2
+                    && !"工具".equals(normalizedRaw) && !"其他".equals(normalizedRaw) && !"用品".equals(normalizedRaw)
+                    && (normalized.contains(normalizedRaw) || normalizedRaw.contains(normalized))) {
                 return subCategory;
             }
         }
@@ -293,10 +326,49 @@ public class TransactionDraftMapper {
 
     private static int normalizeType(Object typeValue) {
         if (typeValue instanceof Number) {
-            return ((Number) typeValue).intValue() == 1 ? 1 : 0;
+            int v = ((Number) typeValue).intValue();
+            if (v >= 0 && v <= 4) return v;
+            return 0;
         }
         String text = normalize(String.valueOf(typeValue));
+        if (text.contains("转账") || text.contains("互转") || text.contains("transfer")) {
+            return 2;
+        }
+        if (text.contains("借入") || text.contains("负债") || text.contains("borrow") || text.contains("liability")) {
+            return 3;
+        }
+        if (text.contains("借出") || text.contains("出借") || text.contains("lend") || text.contains("loan")) {
+            return 4;
+        }
         return (text.contains("收入") || text.contains("income") || text.contains("进账")) ? 1 : 0;
+    }
+
+    private static String parseTagsField(JSONObject object, String note) {
+        List<String> explicit = new ArrayList<>();
+        Object rawTags = object.opt("tags");
+        if (rawTags instanceof org.json.JSONArray) {
+            org.json.JSONArray arr = (org.json.JSONArray) rawTags;
+            for (int i = 0; i < arr.length(); i++) {
+                String t = arr.optString(i, "").trim();
+                if (!t.isEmpty()) explicit.add(t);
+            }
+        } else if (rawTags instanceof String) {
+            explicit.addAll(com.example.budgetapp.util.TagManager.parseTags((String) rawTags));
+        }
+        List<String> merged = com.example.budgetapp.util.TagManager.mergeTagsWithRemark(explicit, note);
+        return com.example.budgetapp.util.TagManager.encodeTags(merged);
+    }
+
+    private static double firstPositiveDouble(JSONObject object, String... keys) {
+        for (String key : keys) {
+            if (object.has(key)) {
+                double val = object.optDouble(key, 0d);
+                if (!Double.isNaN(val) && val > 0d) {
+                    return val;
+                }
+            }
+        }
+        return 0d;
     }
 
     private static String normalize(String value) {

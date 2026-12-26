@@ -188,7 +188,7 @@ internal fun MiuixAutoAssetScreen(onBack: () -> Unit) {
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "暂无关联规则，点击 + 按钮添加",
+                                    text = "暂无关联规则，点击右上角「+」添加",
                                     fontSize = 14.sp,
                                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary
                                 )
@@ -242,37 +242,36 @@ internal fun MiuixAutoAssetScreen(onBack: () -> Unit) {
                 }
             }
 
-            if (showDialog && assets.isNotEmpty() && supportedApps.isNotEmpty()) {
-                val old = editingRule
-                var selectedAppIdx by remember(old) {
-                    mutableIntStateOf(
-                        supportedApps.indexOfFirst { it.key == old?.packageName }.coerceAtLeast(0)
-                    )
+            val old = editingRule
+            var selectedAppIdx by remember { mutableIntStateOf(0) }
+            var selectedAssetIdx by remember { mutableIntStateOf(0) }
+            var keyword by remember { mutableStateOf("") }
+            LaunchedEffect(showDialog, old) {
+                if (showDialog) {
+                    selectedAppIdx = supportedApps.indexOfFirst { it.key == old?.packageName }.coerceAtLeast(0)
+                    selectedAssetIdx = assets.indexOfFirst { it.id == old?.assetId }.coerceAtLeast(0)
+                    keyword = old?.keyword ?: ""
                 }
-                var selectedAssetIdx by remember(old) {
-                    mutableIntStateOf(
-                        assets.indexOfFirst { it.id == old?.assetId }.coerceAtLeast(0)
-                    )
-                }
-                var keyword by remember(old) { mutableStateOf(old?.keyword ?: "") }
+            }
 
-                WindowDialog(
-                    show = showDialog,
-                    title = if (old == null) "新增关联规则" else "编辑关联规则",
-                    onDismissRequest = { showDialog = false }
-                ) {
+            WindowDialog(
+                show = showDialog && assets.isNotEmpty() && supportedApps.isNotEmpty(),
+                title = if (old == null) "新增关联规则" else "编辑关联规则",
+                onDismissRequest = { showDialog = false }
+            ) {
+                if (assets.isNotEmpty() && supportedApps.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         MiuixSubPageCard(modifier = Modifier.fillMaxWidth()) {
                             SuperDropdown(
                                 title = "来源应用",
                                 items = supportedApps.map { it.value },
-                                selectedIndex = selectedAppIdx,
+                                selectedIndex = selectedAppIdx.coerceIn(0, supportedApps.lastIndex),
                                 onSelectedIndexChange = { selectedAppIdx = it }
                             )
                             SuperDropdown(
                                 title = "目标账户",
                                 items = assets.map { it.name },
-                                selectedIndex = selectedAssetIdx,
+                                selectedIndex = selectedAssetIdx.coerceIn(0, assets.lastIndex),
                                 onSelectedIndexChange = { selectedAssetIdx = it }
                             )
                         }
@@ -296,9 +295,9 @@ internal fun MiuixAutoAssetScreen(onBack: () -> Unit) {
                                     } else {
                                         if (old != null) AutoAssetManager.removeRule(context, old)
                                         val newRule = AutoAssetManager.AssetRule(
-                                            supportedApps[selectedAppIdx].key,
+                                            supportedApps[selectedAppIdx.coerceIn(0, supportedApps.lastIndex)].key,
                                             keyword.trim(),
-                                            assets[selectedAssetIdx].id
+                                            assets[selectedAssetIdx.coerceIn(0, assets.lastIndex)].id
                                         )
                                         AutoAssetManager.addRule(context, newRule)
                                         rules = AutoAssetManager.getRules(context)
@@ -502,9 +501,14 @@ internal fun MiuixCategorySettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     var subCatEnabled by remember { mutableStateOf(CategoryManager.isSubCategoryEnabled(context)) }
     var detailedEnabled by remember { mutableStateOf(CategoryManager.isDetailedCategoryEnabled(context)) }
+    var hideCustomCat by remember { mutableStateOf(CategoryManager.isCustomCategoryHidden(context)) }
     var selectedTab by remember { mutableIntStateOf(0) } // 0=支出, 1=收入
     var expenseCats by remember { mutableStateOf(CategoryManager.getExpenseCategories(context)) }
     var incomeCats by remember { mutableStateOf(CategoryManager.getIncomeCategories(context)) }
+    val presetController = rememberMiuixPresetCategoryController(context) {
+        expenseCats = CategoryManager.getExpenseCategories(context)
+        incomeCats = CategoryManager.getIncomeCategories(context)
+    }
 
     var showAddDialog by remember { mutableStateOf(false) }
     var editingCategory by remember { mutableStateOf<String?>(null) }
@@ -538,6 +542,16 @@ internal fun MiuixCategorySettingsScreen(onBack: () -> Unit) {
                     SmallTitle(text = "分类选项")
                     MiuixSubPageCard(modifier = Modifier.fillMaxWidth()) {
                         SuperSwitch(
+                            title = "预设分类",
+                            summary = if (presetController.presetEnabled) {
+                                "已启用标准预设分类，关闭可还原原有分类与账单"
+                            } else {
+                                "开启后使用全领域标准分类体系（共 30 类），便于统计与 AI 记账"
+                            },
+                            checked = presetController.presetEnabled,
+                            onCheckedChange = { presetController.onToggleRequested(it) }
+                        )
+                        SuperSwitch(
                             title = "启用二级分类",
                             summary = "点击一级分类后可继续细分二级分类",
                             checked = subCatEnabled,
@@ -553,6 +567,17 @@ internal fun MiuixCategorySettingsScreen(onBack: () -> Unit) {
                             onCheckedChange = {
                                 detailedEnabled = it
                                 CategoryManager.setDetailedCategoryEnabled(context, it)
+                            }
+                        )
+                        SuperSwitch(
+                            title = "关闭「自定义」分类",
+                            summary = "隐藏记账时的「自定义」入口，仅使用预设或已添加的分类",
+                            checked = hideCustomCat,
+                            onCheckedChange = {
+                                hideCustomCat = it
+                                CategoryManager.setCustomCategoryHidden(context, it)
+                                expenseCats = CategoryManager.getExpenseCategories(context)
+                                incomeCats = CategoryManager.getIncomeCategories(context)
                             }
                         )
                     }
@@ -615,61 +640,72 @@ internal fun MiuixCategorySettingsScreen(onBack: () -> Unit) {
                 }
             }
 
-            if (showAddDialog) {
-                var newName by remember { mutableStateOf("") }
-                WindowDialog(
-                    show = showAddDialog,
-                    title = if (selectedTab == 0) "新增支出分类" else "新增收入分类",
-                    onDismissRequest = { showAddDialog = false }
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        TextField(
-                            value = newName,
-                            onValueChange = { newName = it },
-                            label = "分类名称",
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            TextButton(text = "取消", onClick = { showAddDialog = false }, modifier = Modifier.weight(1f))
-                            TextButton(
-                                text = "添加",
-                                onClick = {
-                                    val trimmed = newName.trim()
-                                    if (trimmed.isEmpty() || trimmed in currentList) {
-                                        Toast.makeText(context, "名称为空或已存在", Toast.LENGTH_SHORT).show()
+            var newName by remember { mutableStateOf("") }
+            LaunchedEffect(showAddDialog) {
+                if (showAddDialog) newName = ""
+            }
+            WindowDialog(
+                show = showAddDialog,
+                title = if (selectedTab == 0) "新增支出分类" else "新增收入分类",
+                onDismissRequest = { showAddDialog = false }
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        label = "分类名称",
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TextButton(text = "取消", onClick = { showAddDialog = false }, modifier = Modifier.weight(1f))
+                        TextButton(
+                            text = "添加",
+                            onClick = {
+                                val trimmed = newName.trim()
+                                if (trimmed.isEmpty() || trimmed in currentList) {
+                                    Toast.makeText(context, "名称为空或已存在", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    val updated = currentList.toMutableList()
+                                    val customIdx = updated.indexOf("自定义")
+                                    if (customIdx >= 0) updated.add(customIdx, trimmed) else updated.add(trimmed)
+                                    if (selectedTab == 0) {
+                                        CategoryManager.saveExpenseCategories(context, updated)
+                                        expenseCats = CategoryManager.getExpenseCategories(context)
                                     } else {
-                                        val updated = currentList.toMutableList()
-                                        val customIdx = updated.indexOf("自定义")
-                                        if (customIdx >= 0) updated.add(customIdx, trimmed) else updated.add(trimmed)
-                                        if (selectedTab == 0) {
-                                            CategoryManager.saveExpenseCategories(context, updated)
-                                            expenseCats = CategoryManager.getExpenseCategories(context)
-                                        } else {
-                                            CategoryManager.saveIncomeCategories(context, updated)
-                                            incomeCats = CategoryManager.getIncomeCategories(context)
-                                        }
-                                        showAddDialog = false
+                                        CategoryManager.saveIncomeCategories(context, updated)
+                                        incomeCats = CategoryManager.getIncomeCategories(context)
                                     }
-                                },
-                                modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.textButtonColorsPrimary()
-                            )
-                        }
+                                    showAddDialog = false
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.textButtonColorsPrimary()
+                        )
                     }
                 }
             }
 
-            editingCategory?.let { targetCat ->
-                var renameText by remember(targetCat) { mutableStateOf(targetCat) }
-                var subList by remember(targetCat) { mutableStateOf(CategoryManager.getSubCategories(context, targetCat)) }
-                var newSubText by remember(targetCat) { mutableStateOf("") }
+            var lastEditingCat by remember { mutableStateOf<String?>(null) }
+            if (editingCategory != null) lastEditingCat = editingCategory
+            val targetCat = editingCategory ?: lastEditingCat ?: ""
+            var renameText by remember { mutableStateOf("") }
+            var subList by remember { mutableStateOf<List<String>>(emptyList()) }
+            var newSubText by remember { mutableStateOf("") }
+            LaunchedEffect(editingCategory) {
+                val c = editingCategory
+                if (c != null) {
+                    renameText = c
+                    subList = CategoryManager.getSubCategories(context, c)
+                    newSubText = ""
+                }
+            }
 
-                WindowDialog(
-                    show = true,
-                    title = "管理分类 · $targetCat",
-                    onDismissRequest = { editingCategory = null }
-                ) {
+            WindowDialog(
+                show = editingCategory != null,
+                title = "管理分类 · $targetCat",
+                onDismissRequest = { editingCategory = null }
+            ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -787,7 +823,11 @@ internal fun MiuixCategorySettingsScreen(onBack: () -> Unit) {
                         }
                     }
                 }
-            }
+
+            MiuixPresetCategoryDialogs(
+                context = context,
+                controller = presetController
+            )
         }
 }
 
@@ -824,7 +864,8 @@ internal fun MiuixAutoTrackLogScreen(activity: ComponentActivity, onBack: () -> 
 
     val modules = remember { AutoTrackLogManager.ALL_MODULES }
     var selectedModuleIndex by remember { mutableIntStateOf(0) }
-    var selectedPkgIndex by remember { mutableIntStateOf(0) }
+    var selectedPkgFilter by remember { mutableStateOf("全部") }
+    var showAppFilterDialog by remember { mutableStateOf(false) }
     var searchKeyword by remember { mutableStateOf("") }
     var expandedKeys by remember { mutableStateOf(setOf<String>()) }
 
@@ -838,20 +879,31 @@ internal fun MiuixAutoTrackLogScreen(activity: ComponentActivity, onBack: () -> 
     val activeLevel = levelValues.getOrElse(selectedLevelIndex) { AutoTrackLogManager.LEVEL_ALL }
     val activeModule = modules.getOrElse(selectedModuleIndex) { AutoTrackLogManager.MODULE_ALL }
 
-    val packages = remember(refreshTick) { AutoTrackLogManager.getPackages(activity) }
-    val safePkgIndex = selectedPkgIndex.coerceIn(0, (packages.size - 1).coerceAtLeast(0))
-    val showPkgFilter = (activeModule == AutoTrackLogManager.MODULE_A11Y || activeModule == AutoTrackLogManager.MODULE_ALL) && packages.size > 1
-    val activePkgFilter = if (showPkgFilter) packages.getOrElse(safePkgIndex) { "全部" } else "全部"
-    val appLabels = remember(packages) {
-        packages.map { pkg ->
-            if (pkg == "全部") "全部应用" else {
-                try {
-                    val pm = activity.packageManager
-                    pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
-                } catch (_: Exception) {
-                    pkg
-                }
+    val allSnapshots = remember(refreshTick) {
+        com.example.budgetapp.a11y.A11ySnapshotStore.loadSnapshots(activity)
+    }
+    val capturedPackages = remember(refreshTick, allSnapshots) {
+        val set = LinkedHashSet<String>()
+        for (p in AutoTrackLogManager.getPackages(activity)) {
+            if (p != "全部" && p.isNotBlank()) set.add(p)
+        }
+        for (s in allSnapshots) {
+            if (s.packageName.isNotBlank()) set.add(s.packageName)
+        }
+        set.toList()
+    }
+    val activePkgFilter = selectedPkgFilter
+    val activePkgDisplayLabel = remember(activePkgFilter) {
+        if (activePkgFilter == "全部") {
+            "全部应用"
+        } else {
+            val label = try {
+                val pm = activity.packageManager
+                pm.getApplicationLabel(pm.getApplicationInfo(activePkgFilter, 0)).toString()
+            } catch (_: Exception) {
+                activePkgFilter
             }
+            if (label == activePkgFilter) label else "$label ($activePkgFilter)"
         }
     }
 
@@ -864,6 +916,12 @@ internal fun MiuixAutoTrackLogScreen(activity: ComponentActivity, onBack: () -> 
             searchKeyword
         ).reversed()
     }
+    val snapshots = remember(allSnapshots, activePkgFilter) {
+        if (activePkgFilter == "全部") allSnapshots
+        else allSnapshots.filter { it.packageName == activePkgFilter }
+    }
+    var inspectingSnapshot by remember { mutableStateOf<com.example.budgetapp.a11y.A11yNodeSnapshot?>(null) }
+    var showSnapshotsExpanded by remember { mutableStateOf(false) }
     val errorCount = remember(logs) { AutoTrackLogManager.countErrors(logs) }
     val isDark = ThemeConfig.isMiuixEffectiveDark(activity)
     val errorRed = if (isDark) Color(0xFFFF6B6B) else Color(0xFFD32F2F)
@@ -917,7 +975,8 @@ internal fun MiuixAutoTrackLogScreen(activity: ComponentActivity, onBack: () -> 
                 onClick = {
                     com.example.budgetapp.util.HapticUtils.confirm(hostView)
                     AutoTrackLogManager.clearLogs(activity)
-                    selectedPkgIndex = 0
+                    com.example.budgetapp.a11y.A11ySnapshotStore.clearAll(activity)
+                    selectedPkgFilter = "全部"
                     expandedKeys = emptySet()
                     refreshTick++
                     Toast.makeText(activity, "日志已清空", Toast.LENGTH_SHORT).show()
@@ -951,13 +1010,18 @@ internal fun MiuixAutoTrackLogScreen(activity: ComponentActivity, onBack: () -> 
                     )
                     SuperSwitch(
                         title = "无障碍文本抓取",
-                        summary = "记录无障碍服务捕获的外部界面文本以便排查规则",
+                        summary = "记录外部界面节点快照，供查看节点与一键创建无障碍规则",
                         checked = a11yCaptureEnabled,
                         onCheckedChange = {
                             com.example.budgetapp.util.HapticUtils.toggle(hostView, it)
                             a11yCaptureEnabled = it
                             AutoTrackLogManager.setLogEnabled(activity, it)
                         }
+                    )
+                    SuperArrow(
+                        title = "无障碍规则管理",
+                        summary = "自定义应用页面触发条件、节点提取与导入导出",
+                        onClick = { MiuixA11yRuleManagerActivity.start(activity) }
                     )
                     SuperDropdown(
                         title = "按模块筛选",
@@ -966,20 +1030,16 @@ internal fun MiuixAutoTrackLogScreen(activity: ComponentActivity, onBack: () -> 
                         onSelectedIndexChange = {
                             com.example.budgetapp.util.HapticUtils.tick(hostView)
                             selectedModuleIndex = it
-                            selectedPkgIndex = 0
                         }
                     )
-                    if (showPkgFilter) {
-                        SuperDropdown(
-                            title = "按应用筛选",
-                            items = appLabels,
-                            selectedIndex = safePkgIndex,
-                            onSelectedIndexChange = {
-                                com.example.budgetapp.util.HapticUtils.tick(hostView)
-                                selectedPkgIndex = it
-                            }
-                        )
-                    }
+                    SuperArrow(
+                        title = "按应用筛选",
+                        summary = activePkgDisplayLabel,
+                        onClick = {
+                            com.example.budgetapp.util.HapticUtils.tap(hostView)
+                            showAppFilterDialog = true
+                        }
+                    )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -996,12 +1056,38 @@ internal fun MiuixAutoTrackLogScreen(activity: ComponentActivity, onBack: () -> 
                 }
             }
 
+            if (snapshots.isNotEmpty()) {
+                item {
+                    val snapTimeFmt = remember { java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.CHINA) }
+                    MiuixSubPageCard(modifier = Modifier.fillMaxWidth()) {
+                        SuperArrow(
+                            title = "无障碍节点快照（${snapshots.size} 条）",
+                            summary = if (showSnapshotsExpanded) "点击收起 · 点选快照可查看节点并一键建规则" else "点击展开查看抓取到的页面节点树",
+                            onClick = { showSnapshotsExpanded = !showSnapshotsExpanded }
+                        )
+                        if (showSnapshotsExpanded) {
+                            snapshots.take(8).forEachIndexed { idx, snap ->
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    thickness = 0.5.dp
+                                )
+                                val actShort = snap.activityName.substringAfterLast('.').ifBlank { snap.packageName }
+                                SuperArrow(
+                                    title = "${snap.appName.ifBlank { snap.packageName }} · $actShort",
+                                    summary = "${snapTimeFmt.format(java.util.Date(snap.timestamp))} · ${snap.nodes.size} 个可读节点",
+                                    onClick = { inspectingSnapshot = snap }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 MiuixSlidingTabRow(
                     tabs = levelLabels,
                     selectedTabIndex = selectedLevelIndex,
                     onTabSelected = { idx ->
-                        com.example.budgetapp.util.HapticUtils.tick(hostView)
                         selectedLevelIndex = idx
                     }
                 )
@@ -1187,6 +1273,223 @@ internal fun MiuixAutoTrackLogScreen(activity: ComponentActivity, onBack: () -> 
                         }
                     }
                 }
+            }
+        }
+    }
+
+    val activeSnap = inspectingSnapshot
+    WindowDialog(
+        show = activeSnap != null,
+        title = activeSnap?.let { "${it.appName.ifBlank { it.packageName }} 节点快照" } ?: "",
+        summary = activeSnap?.let {
+            "包名：${it.packageName}\n页面：${it.activityName.ifBlank { "未知" }}（点击任意节点复制 ID/文本）"
+        } ?: "",
+        onDismissRequest = { inspectingSnapshot = null }
+    ) {
+        if (activeSnap != null) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(280.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(activeSnap.nodes, key = { it.index }) { node ->
+                        val shortId = node.viewId.substringAfter(":id/", node.viewId)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MiuixTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
+                                .clickable {
+                                    val toCopy = if (node.viewId.isNotBlank()) node.viewId else node.displayText
+                                    val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("a11y_node", toCopy))
+                                    Toast.makeText(activity, "已复制：$toCopy", Toast.LENGTH_SHORT).show()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = "#${node.index}  ${node.displayText.ifBlank { "(无文本)" }}",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MiuixTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
+                            if (shortId.isNotBlank() || node.className.isNotBlank()) {
+                                Text(
+                                    text = listOfNotNull(
+                                        shortId.takeIf { it.isNotBlank() }?.let { "id: $it" },
+                                        node.className.takeIf { it.isNotBlank() }
+                                    ).joinToString(" · "),
+                                    fontSize = 10.5.sp,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    TextButton(
+                        text = "关闭",
+                        onClick = { inspectingSnapshot = null },
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        text = "从此快照建规则",
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        onClick = {
+                            val snapId = activeSnap.id
+                            inspectingSnapshot = null
+                            MiuixA11yRuleManagerActivity.startFromSnapshot(activity, snapId)
+                        },
+                        modifier = Modifier.weight(1.3f)
+                    )
+                }
+            }
+        }
+    }
+
+    if (showAppFilterDialog) {
+        val allAppItems = remember(capturedPackages) {
+            val pm = activity.packageManager
+            val seen = HashSet<String>()
+            val result = ArrayList<Triple<String, String, Boolean>>() // (appName, pkg, hasLogs)
+            for (pkg in capturedPackages) {
+                if (seen.add(pkg)) {
+                    val label = try {
+                        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+                    } catch (_: Exception) { pkg }
+                    result.add(Triple(label, pkg, true))
+                }
+            }
+            try {
+                val installed = pm.getInstalledApplications(0)
+                    .filter { pm.getLaunchIntentForPackage(it.packageName) != null && !seen.contains(it.packageName) }
+                    .map { pm.getApplicationLabel(it).toString() to it.packageName }
+                    .sortedBy { it.first }
+                for ((label, pkg) in installed) {
+                    result.add(Triple(label, pkg, false))
+                }
+            } catch (_: Throwable) {
+            }
+            result
+        }
+        var appQuery by remember { mutableStateOf("") }
+        val filteredApps = remember(allAppItems, appQuery) {
+            val kw = appQuery.trim()
+            if (kw.isEmpty()) allAppItems
+            else allAppItems.filter { (label, pkg, _) ->
+                label.contains(kw, ignoreCase = true) || pkg.contains(kw, ignoreCase = true)
+            }
+        }
+        WindowDialog(
+            show = true,
+            title = "按应用筛选日志",
+            summary = "优先展示已有日志/快照的应用，也可搜索任意已安装应用",
+            onDismissRequest = { showAppFilterDialog = false }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextField(
+                    value = appQuery,
+                    onValueChange = { appQuery = it },
+                    label = "搜索应用名称或包名",
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(280.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    item {
+                        val isAllSelected = selectedPkgFilter == "全部"
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (isAllSelected) MiuixTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                    else Color.Transparent
+                                )
+                                .clickable {
+                                    selectedPkgFilter = "全部"
+                                    showAppFilterDialog = false
+                                }
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "全部应用",
+                                fontSize = 14.sp,
+                                fontWeight = if (isAllSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isAllSelected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                    items(filteredApps, key = { it.second }) { (label, pkg, hasLogs) ->
+                        val isSel = selectedPkgFilter == pkg
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (isSel) MiuixTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                    else Color.Transparent
+                                )
+                                .clickable {
+                                    selectedPkgFilter = pkg
+                                    showAppFilterDialog = false
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = label,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSel) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = pkg,
+                                    fontSize = 11.sp,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                            }
+                            if (hasLogs) {
+                                Text(
+                                    text = "有记录",
+                                    fontSize = 10.sp,
+                                    color = MiuixTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                TextButton(
+                    text = "关闭",
+                    onClick = { showAppFilterDialog = false },
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
     }
