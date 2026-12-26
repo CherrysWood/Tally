@@ -54,12 +54,53 @@ public final class LocalLedgerContextBuilder {
             "月份", "全年", "上半年", "下半年", "季度", "消费情况"
     };
 
+    private static final String[] HARD_QUERY_KEYWORDS = {
+            "多少", "几笔", "几次", "查一下", "查下", "查询", "看看", "统计", "汇总",
+            "分析", "对比", "比较", "环比", "同比", "占比", "排行", "最多", "最贵",
+            "消费习惯", "总结", "目标进度", "怎么样", "如何", "为什么", "有没有",
+            "消费情况"
+    };
+
+    private static final String[] EXPLICIT_BOOKKEEPING_PREFIXES = {
+            "记一笔", "记账", "帮我记", "补记", "记录一笔", "新增一笔", "添加一笔"
+    };
+
     private static final String[] BOOKKEEPING_ACTION_WORDS = {
-            "买了", "花了", "支出", "消费了", "付了", "转给", "收到", "收入", "入账",
-            "工资", "发了", "报销", "充了", "充值", "打车", "吃了", "喝了", "还款"
+            "买了", "花了", "支出", "消费了", "消费", "付款", "付了", "转给", "转入", "转出",
+            "收到", "收入", "入账", "扣款", "工资", "代发", "发了", "报销", "退款",
+            "充了", "充值", "打车", "吃了", "喝了", "还款"
+    };
+
+    private static final String[] BANK_SMS_MARKERS = {
+            "尾号", "可用余额", "当前余额", "账户余额", "活期", "储蓄卡", "信用卡"
     };
 
     private LocalLedgerContextBuilder() {}
+
+    private static boolean containsAny(String text, String[] keywords) {
+        for (String kw : keywords) {
+            if (text.contains(kw)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean startsWithAny(String text, String[] prefixes) {
+        for (String prefix : prefixes) {
+            if (text.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isLikelyBankOrPaymentSms(String text, boolean hasNumber) {
+        if (!hasNumber) return false;
+        boolean hasMarker = containsAny(text, BANK_SMS_MARKERS)
+                || (text.contains("【") && text.contains("】"));
+        return hasMarker && containsAny(text, BOOKKEEPING_ACTION_WORDS);
+    }
 
     /**
      * 判断用户输入是否为「查账 / 统计 / 问答」意图。
@@ -74,19 +115,24 @@ public final class LocalLedgerContextBuilder {
             return true;
         }
 
-        boolean hasStrongQuery = false;
-        for (String kw : STRONG_QUERY_KEYWORDS) {
-            if (text.contains(kw)) {
-                hasStrongQuery = true;
-                break;
-            }
+        boolean hasNumber = AMOUNT_NUMBER_PATTERN.matcher(text).find();
+        boolean hasHardQuery = containsAny(text, HARD_QUERY_KEYWORDS);
+
+        // 明确以记账指令开头（如“记一笔 ...”）且不含强统计/疑问词时，优先走记账卡片
+        if (startsWithAny(text, EXPLICIT_BOOKKEEPING_PREFIXES) && !hasHardQuery) {
+            return false;
         }
-        if (hasStrongQuery) {
+
+        // 粘贴的银行/支付动账短信通常带“可用余额”等字样，不应误判为查账
+        if (!hasHardQuery && isLikelyBankOrPaymentSms(text, hasNumber)) {
+            return false;
+        }
+
+        if (hasHardQuery || containsAny(text, STRONG_QUERY_KEYWORDS)) {
             return true;
         }
 
-        // 无强查询词时：如果包含数字金额 + 记账动词，视为记账；如果完全不含数字且以疑问/查询语气开头，视为查账
-        boolean hasNumber = AMOUNT_NUMBER_PATTERN.matcher(text).find();
+        // 无强查询词时：如果完全不含数字且以疑问/查询语气开头，视为查账
         if (!hasNumber) {
             if (text.startsWith("查") || text.startsWith("看") || text.startsWith("问")
                     || text.contains("本月") || text.contains("上月") || text.contains("这周")
