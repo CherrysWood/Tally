@@ -194,7 +194,7 @@ internal fun buildSettingsSearchItems(
     add(SettingsSearchItem("新手引导", "重新查看功能介绍、手势速查与初始配置", "其他", "xsyd onboarding guide 新手 引导 教程 帮助 手势") {
         onOpenOnboarding()
     })
-    add(SettingsSearchItem("关于与用户须知", "版本信息、用户须知、隐私政策、开源许可与捐赠支持", "其他", "gy about notice license donate 关于 用户须知 隐私 开源 许可 捐赠") {
+    add(SettingsSearchItem("关于与用户须知", "版本信息、用户须知、隐私政策与开源许可", "其他", "gy about notice license 关于 用户须知 隐私 开源 许可") {
         onNavigate(MiuixSettingsRoute.About)
     })
 }

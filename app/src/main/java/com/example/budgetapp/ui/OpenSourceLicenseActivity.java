@@ -77,6 +77,12 @@ public class OpenSourceLicenseActivity extends AppCompatActivity {
     private List<LicenseItem> buildLicenseList() {
         return Arrays.asList(
                 new LicenseItem(
+                        "Tally (cypressincloud/Tally)",
+                        "Apache 2.0",
+                        "本应用基于上游开源项目 Tally 进行二次开发与功能优化",
+                        "https://github.com/cypressincloud/Tally"
+                ),
+                new LicenseItem(
                         "Miuix (compose-miuix-ui)",
                         "Apache 2.0",
                         "澎湃风格 Compose UI 组件与图标库（miuix-android / miuix-icons-android）",
@@ -143,10 +149,10 @@ public class OpenSourceLicenseActivity extends AppCompatActivity {
                         "https://github.com/google/gson"
                 ),
                 new LicenseItem(
-                        "Apache POI",
-                        "Apache 2.0",
-                        "Excel 账单文件导入与导出支持",
-                        "https://poi.apache.org/"
+                        "JExcelApi (jxl)",
+                        "LGPL 2.1",
+                        "轻量级 .xls 账单文件解析支持",
+                        "https://sourceforge.net/projects/jexcelapi/"
                 ),
                 new LicenseItem(
                         "FlexboxLayout",

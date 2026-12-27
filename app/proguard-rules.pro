@@ -1,5 +1,5 @@
 # ============================================================
-# BudgetApp (柏芸记账) R8 / ProGuard 规则
+# Tally R8 / ProGuard 规则
 # ============================================================
 
 -keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*

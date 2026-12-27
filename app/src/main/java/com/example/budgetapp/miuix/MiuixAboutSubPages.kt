@@ -2,24 +2,14 @@ package com.example.budgetapp.miuix
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,35 +20,23 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
-import com.example.budgetapp.R
-import com.example.budgetapp.util.HapticUtils
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.extra.SuperArrow
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -199,8 +177,7 @@ internal fun parseMarkdownAnnotatedString(
 @Composable
 private fun MiuixArticleCard(
     title: String,
-    body: String,
-    onTitleLongClick: (() -> Unit)? = null
+    body: String
 ) {
     val accent = MiuixTheme.colorScheme.primary
     val muted = MiuixTheme.colorScheme.onSurfaceVariantSummary
@@ -210,23 +187,14 @@ private fun MiuixArticleCard(
     Column(modifier = Modifier.fillMaxWidth()) {
         SmallTitle(text = title)
         MiuixSubPageCard(modifier = Modifier.fillMaxWidth()) {
-            @OptIn(ExperimentalFoundationApi::class)
-            val mod = if (onTitleLongClick != null) {
-                Modifier
-                    .fillMaxWidth()
-                    .combinedClickable(onClick = {}, onLongClick = onTitleLongClick)
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
-            } else {
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
-            }
             Text(
                 text = styledBody,
                 fontSize = 14.sp,
                 lineHeight = 22.sp,
                 color = MiuixTheme.colorScheme.onSurface,
-                modifier = mod
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
             )
         }
     }
@@ -245,19 +213,9 @@ object MiuixUserNoticeEntry {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MiuixUserNoticeScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    val cancelPremiumEasterEgg = {
-        val prefs = context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
-        if (prefs.getBoolean("is_premium_activated", false)) {
-            prefs.edit().putBoolean("is_premium_activated", false).apply()
-            Toast.makeText(context, "已取消激活高级设置", Toast.LENGTH_SHORT).show()
-        } else {
-            Toast.makeText(context, "高级设置未激活", Toast.LENGTH_SHORT).show()
-        }
-    }
 
     MiuixAdaptiveScaffold(title = "用户须知", onBack = onBack) { paddingValues, listState ->
         LazyColumn(
@@ -277,10 +235,9 @@ fun MiuixUserNoticeScreen(onBack: () -> Unit) {
                     body = """
                         **Tally** 是一款坚持 **「本地优先（Local-First）」** 的 Android 原生记账应用。
 
-                        - **核心能力**：多账本管理、AA 多人端到端加密记账、无障碍自定义规则集与本地向量模型自动记账、跨通道防重复记账与历史清理、多模态 AI 智能记账、三态手势日历与同页一镜到底当日详情、日/夜双壁纸实时毛玻璃主题、桌面交互小组件、财务体检报告、预算与储蓄目标、我的大件日均成本、信用账单/还款日提醒、待报销追踪、`#场景标签` 管理、周期记账与自动续费提醒、照片本地备份、WebDAV 自动云备份及多币种管理。
+                        - **核心能力**：多账本管理、AA 多人端到端加密记账、无障碍自定义规则集与本地向量模型自动记账、自动记账悬浮确认窗（支持系统返回手势、四边贴边缩小挂件、4 列完整分类与跨应用自动平台 `#标签`）、Android 16+ / 澎湃 OS 3/4 超级岛实时通知提醒、跨通道防重复记账与历史清理、多模态 AI 智能记账、三态手势日历与同页一镜到底当日详情、日/夜双壁纸实时毛玻璃主题、桌面交互小组件、财务体检报告、预算与储蓄目标、我的大件日均成本、默认关联资产、信用账单/还款日提醒、待报销追踪、`#场景标签` 管理、周期记账与自动续费提醒、照片本地备份、多平台账单导入（含小星记账）与备份恢复资产 ID 自动重映射、WebDAV 自动云备份及多币种管理。
                         - **数据主权**：所有个人账单默认存储在本地，无需注册账号即可完全离线使用；`WebDAV 云备份`、`AI 记账` 及 `AA 多人同步` 均由用户自主配置并按需开启。
-                    """.trimIndent(),
-                    onTitleLongClick = cancelPremiumEasterEgg
+                    """.trimIndent()
                 )
             }
 
@@ -307,8 +264,7 @@ fun MiuixUserNoticeScreen(onBack: () -> Unit) {
                           3. 若服务端配置了 `CREATE_ROOM_PASSCODE`，房主可在此选填 **「建房口令」**（好友凭二维码或口令加入无需填写）；
                           4. 点击 **「保存」**，域名与口令仅保存在本机。
                         - **邀请与加入**：房主开启同步后可展示二维码或复制邀请口令（解密密钥仅附带在邀请链接 URL `#k=` 锚点中，不经过服务器）；好友用微信或浏览器扫码可直接只读查看账单，已安装 App 可在 **「多账本 → 加入 AA」** 中粘贴口令或从相册识码，选择认领已有成员视角或新建昵称协同记账。
-                    """.trimIndent(),
-                    onTitleLongClick = cancelPremiumEasterEgg
+                    """.trimIndent()
                 )
             }
 
@@ -317,9 +273,9 @@ fun MiuixUserNoticeScreen(onBack: () -> Unit) {
                     title = "功能默认情况",
                     body = """
                         - **多账本与 AA 同步**：「多账本」默认关闭，「AA 接管自动/静默记账」默认关闭
-                        - **自动记账与防重复**：「开启屏幕自动记账」默认关闭，「开启资产功能」默认开启；「实时防重复记账保护」默认开启，可在「设置 → 防重复记账与清理」中按需配置或一键清理历史重复账单
+                        - **自动记账与防重复**：「无障碍自动记账」默认关闭；「显示为超级岛样式」默认关闭（开启后自动记账确认与防重复保护会尝试推送到超级岛，失败或超时回退到 Toast，可在「记账助手设置」或「设置 → 超级岛提醒」同步切换）；「显示资产模块」默认开启；「实时防重复记账保护」默认开启，可在「设置 → 防重复记账与清理」中按需配置或一键清理历史重复账单
                         - **无障碍规则管理**：内置微信、支付宝等默认规则集兜底，支持在「设置 → 无障碍规则管理」中可视化点选节点、自定义锚点规则与导入导出 JSON 规则集，并在「设置 → 日志」中按应用筛选查看节点快照
-                        - **自动资产设置**：「开启自动资产」默认关闭
+                        - **默认与自动资产**：在「资产」页**长按资产卡片**可设为默认关联账户；「开启自动资产」默认关闭
                         - **分类与标签管理**：「开启二级分类」默认关闭；`#场景标签` 可在记账备注中直接输入或进入「设置 → 标签管理设置」统一新增、重命名与管理
                         - **预算、大件与周期**：「预算管理」「周期记账」「自动续费」默认关闭；资产页支持左右滑动切换「我的资产 / 我的大件」
                         - **记账界面与显示**：「结余」默认显示；「隐藏加班」「隐藏财务体检报告」「账单备注单行显示」均默认关闭
@@ -327,11 +283,8 @@ fun MiuixUserNoticeScreen(onBack: () -> Unit) {
                         - **照片备注设置**：「开启照片备份」默认关闭。纯本地存储（复制一份至指定路径），推荐新建以 `"."` 开头（如 `.Tally`）的空白文件夹作为存储路径
                         - **WebDAV 云备份**：「自动同步」默认关闭。需配置服务器地址、用户名和密码（坚果云需使用应用密码）；开启后每次记账、修改资产、分类或标签都会自动备份
                         - **AI 记账配置**：「启用 AI 记账」默认关闭。需配置兼容 OpenAI 的 API 服务（如通义千问、DeepSeek 等），支持文本、截图、语音识别与分类关键字规则
-                        - **主题与交互**：深浅色默认「跟随系统」，支持 Monet 动态取色、日/夜双壁纸实时毛玻璃与桌面交互小组件；「振动」默认开启；「极简模式」「生物识别锁」「演示数据」默认关闭
-
-                        > **隐藏彩蛋**：长按「项目简介」卡片，可取消激活高级设置。
-                    """.trimIndent(),
-                    onTitleLongClick = cancelPremiumEasterEgg
+                        - **主题与交互**：深浅色默认跟随系统，采用 Miuix 澎湃风格界面，支持 Monet 动态取色、日/夜双壁纸实时毛玻璃与桌面交互小组件；振动默认开启；极简模式、生物识别锁与演示数据默认关闭
+                    """.trimIndent()
                 )
             }
 
@@ -341,7 +294,7 @@ fun MiuixUserNoticeScreen(onBack: () -> Unit) {
                     body = """
                         - **无障碍服务**：实现屏幕文本读取与自动记账的核心权限（结合本地离线向量模型与规则自动识别金额、商户与分类）。
                         - **悬浮窗**：用于自动记账触发时的即时确认弹窗交互及后台保活机制。
-                        - **通知与前台服务 / 自启动**：用于自动记账后台进程保活、实时状态提示，以及自动续费与周期记账到期提醒。
+                        - **通知与前台服务 / 自启动**：用于自动记账后台进程保活、实时状态提示，以及 Android 16+ 实时通知 / 超级岛状态展示与自动续费、周期记账到期提醒。
                         - **互联网**：仅在您主动启用 WebDAV 云备份、云端 AI 记账或 AA 多人同步时使用。
                         - **相机与存储 / 相册**：用于账单拍照备注、AI 截图/拍照识账、本地备份导出，以及从相册识别 AA 邀请二维码。
                         - **麦克风录音**：仅在您主动点击 AI 语音记账或语音输入时请求，用于录制并识别账单语音。
@@ -355,8 +308,10 @@ fun MiuixUserNoticeScreen(onBack: () -> Unit) {
                 MiuixArticleCard(
                     title = "自动记账与快捷记账配置",
                     body = """
-                        - **无障碍保活**：可使用「无障碍管理器」或「Shizuku」锁定 **Tally** 的无障碍权限（辅助软件可在下方 123 网盘链接中获取；部分系统如 ColorOS 16 可能与第三方无障碍保活工具存在兼容性差异）。
-                        - **自定义规则与本地智能分类**：支持在「设置 → 无障碍规则管理」自定义指定应用与页面节点的提取规则（支持锚点定位、节点 ID、全文正则及规则集导入导出），并结合内置离线中文文本向量模型（`BAAI/bge-small-zh-v1.5` + `ONNX Runtime`）自动匹配账单分类。
+                        - **无障碍保活**：可通过 Shizuku 或系统无障碍保活方案锁定 **Tally** 的无障碍权限（部分系统如 ColorOS 16 可能与第三方无障碍保活工具存在兼容性差异）。
+                        - **悬浮确认窗交互**：支持系统返回手势优先收起键盘，再次返回收起至屏幕边缘挂件；挂件支持拖拽贴靠四边及快捷关闭；支持 4 列完整分类选择，并可跨应用识别消费平台自动添加 `#标签`。
+                        - **超级岛提醒**：在 Android 16+ / 澎湃 OS 3/4 授权实时通知后，后台记账、AI 识图进度以及开启「显示为超级岛样式」后的自动记账与防重复结果均可上岛展示。
+                        - **自定义规则与本地智能分类**：支持在「设置 → 无障碍规则管理」自定义指定应用与页面节点的提取规则（支持锚点定位、节点 ID、全文正则及规则集导入导出），内置完整离线中文向量词表（`BAAI/bge-small-zh-v1.5`）与 `ONNX Runtime 1.22.0`，开箱即用。
                         - **防重复记账保护**：跨通道自动识别短时间内相同金额/商户的重复入账，防止无障碍、小爱与手动记账重复记录，并支持在「设置 → 防重复记账与清理」中扫描清理历史重复账单。
                         - **多入口快捷记账**：除自动弹窗外，还支持桌面交互小组件（今日可花 / 预算进度 / 收支全景 / 信用还贷）、系统控制中心 **「快捷磁贴」** 记账、澎湃小爱/支付界面半静默接管，以及系统分享面板将账单截图直接发送至 **「AI 记账助手」**。
                     """.trimIndent()
@@ -414,7 +369,7 @@ fun MiuixUserNoticeScreen(onBack: () -> Unit) {
                         3. 点击 **「测试连接」** 验证配置，保存并开启 **「启用 AI 记账」**
 
                         ### 使用说明与推荐服务商
-                        - **对话记账与系统分享**：可在 AI 记账助手中输入文字、上传截图或语音；也可在账单截图页通过系统 **「分享」** 直接发送至Tally。
+                        - **对话记账与系统分享**：可在 AI 记账助手中输入文字、上传截图或语音；也可在账单截图页通过系统 **「分享」** 直接发送至Tally。支持智能区分记账指令与查账问答，查账模式只读不误入账，并支持识别 `#标签` 上下文。
                         - **AA 账本按日批量导入**：在 AA 账本内可使用 AI 识别多笔聊天或消费记录，按日期自动归组并附带总金额备注一键批量入账。
                         - **规则与推荐平台**：可在「AI 分类关键字规则」与「系统提示词编辑器」中微调；推荐 **通义千问**、**DeepSeek** 及 **Longcat / Kimi / 豆包 / 智谱** 等兼容 OpenAI 接口的服务商。
                     """.trimIndent()
@@ -449,20 +404,15 @@ fun MiuixUserNoticeScreen(onBack: () -> Unit) {
                         - **本地向量推理**：无障碍屏幕读取与离线向量模型分类全程在设备本地完成，不上传屏幕内容。
                         - **端到端加密**：AA 多人同步采用 `AES-256-GCM` 加密，密钥仅随邀请链接 `#k=` 锚点传递，同步服务器仅存密文。
                         - **开源透明**：客户端与 AA 同步服务端模板代码开源可查。
-
-                        关注酷安 **「Tally」** 项目，不定时发布版本更新。
                     """.trimIndent()
                 )
             }
 
             item {
                 MiuixArticleCard(
-                    title = "联系我",
+                    title = "反馈与开源",
                     body = """
-                        如有问题反馈或功能建议，欢迎随时联系作者：
-
-                        - **酷安**：`@柏芸`
-                        - **B站**：`@路过的柏芸`
+                        如有问题反馈或功能建议，欢迎在 GitHub 项目仓库提交 Issue 或 Pull Request。
                     """.trimIndent()
                 )
             }
@@ -472,25 +422,13 @@ fun MiuixUserNoticeScreen(onBack: () -> Unit) {
                 MiuixSubPageCard(modifier = Modifier.fillMaxWidth()) {
                     SuperArrow(
                         title = "GitHub 项目地址",
-                        summary = "https://github.com/cypressincloud/Tally",
+                        summary = "https://github.com/CherrysWood/Tally",
                         onClick = {
                             copyToClipboard(
                                 context,
                                 "GitHub",
-                                "https://github.com/cypressincloud/Tally",
+                                "https://github.com/CherrysWood/Tally",
                                 "GitHub 链接已复制到剪贴板"
-                            )
-                        }
-                    )
-                    SuperArrow(
-                        title = "123网盘辅助软件",
-                        summary = "https://www.123pan.com/s/Ih5uVv-nYapd.html",
-                        onClick = {
-                            copyToClipboard(
-                                context,
-                                "123pan",
-                                "https://www.123pan.com/s/Ih5uVv-nYapd.html",
-                                "网盘链接已复制到剪贴板"
                             )
                         }
                     )
@@ -538,7 +476,7 @@ fun MiuixPrivacyPolicyScreen(onBack: () -> Unit) {
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "生效日期：2026年4月29日\n最近更新日期：2026年12月11日",
+                            text = "生效日期：2026年4月29日\n最近更新日期：2026年12月27日",
                             fontSize = 13.sp,
                             lineHeight = 19.sp,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary
@@ -567,7 +505,7 @@ fun MiuixPrivacyPolicyScreen(onBack: () -> Unit) {
                         "• 麦克风录音权限：用于 AI 语音记账与语音输入（仅在您主动点击录音时，音频仅发送至您配置的语音识别接口）\n" +
                         "• 无障碍服务权限：用于实现自动记账功能（仅在您主动开启时，读取支付/消费页面文本节点并由本地离线向量模型匹配分类，屏幕内容全程本地处理、绝不上传）\n" +
                         "• 悬浮窗权限：用于自动记账触发及快捷磁贴记账时的确认弹窗交互与后台保活\n" +
-                        "• 通知与前台服务权限：用于自动记账状态提示、自动续费与周期记账到期提醒\n" +
+                        "• 通知与前台服务权限：用于自动记账状态提示、Android 16+ 实时通知 / 超级岛状态展示、自动续费与周期记账到期提醒\n" +
                         "• 已安装应用列表查询权限：仅用于在「记账助手设置」中展示本机应用列表供您勾选监听目标，绝不收集或上传\n" +
                         "• 生物识别权限：仅在您开启应用密码/指纹面容锁时调用系统验证接口，本应用不读取或存储任何生物特征原始数据\n" +
                         "• 网络访问权限：仅在您主动配置并启用 WebDAV 云备份、AI 智能记账或 AA 多人同步时使用\n\n" +
@@ -641,11 +579,9 @@ fun MiuixPrivacyPolicyScreen(onBack: () -> Unit) {
             item {
                 MiuixArticleCard(
                     title = "七、如何联系我们",
-                    body = "如果您对本隐私政策有任何疑问、意见或建议，可以通过以下方式联系我们：\n\n" +
-                        "• 酷安：@柏芸\n" +
-                        "• B站：@路过的柏芸\n" +
-                        "• GitHub：https://github.com/cypressincloud/Tally\n\n" +
-                        "我们将在收到您的反馈后尽快（一般在15个工作日内）予以回复。"
+                    body = "如果您对本隐私政策有任何疑问、意见或建议，可以通过项目 GitHub 仓库提交 Issue 与我们联系：\n\n" +
+                        "• GitHub：https://github.com/CherrysWood/Tally\n\n" +
+                        "我们将在收到您的反馈后尽快予以回复。"
                 )
             }
 
@@ -716,6 +652,7 @@ fun MiuixOpenSourceLicenseScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val items = remember {
         listOf(
+            MiuixLicenseItem("Tally (cypressincloud/Tally)", "Apache 2.0", "本应用基于上游开源项目 Tally 进行二次开发与功能优化", "https://github.com/cypressincloud/Tally"),
             MiuixLicenseItem("Miuix (compose-miuix-ui)", "Apache 2.0", "澎湃风格 Compose UI 组件与图标库（miuix-android / miuix-icons-android）", "https://github.com/compose-miuix-ui/miuix"),
             MiuixLicenseItem("Haze (chrisbanes/haze)", "Apache 2.0", "渐进式实时高斯模糊顶栏与毛玻璃效果引擎", "https://github.com/chrisbanes/haze"),
             MiuixLicenseItem("Jetpack Compose", "Apache 2.0", "Android 声明式 UI 框架、三态记账日历、一镜到底共享容器转场与 Material Icons Extended", "https://developer.android.com/compose"),
@@ -727,7 +664,7 @@ fun MiuixOpenSourceLicenseScreen(onBack: () -> Unit) {
             MiuixLicenseItem("ZXing (Zebra Crossing)", "Apache 2.0", "AA 多人邀请二维码生成与相册图片识码解码引擎", "https://github.com/zxing/zxing"),
             MiuixLicenseItem("MPAndroidChart", "Apache 2.0", "收支统计图表与可视化展示", "https://github.com/PhilJay/MPAndroidChart"),
             MiuixLicenseItem("Gson", "Apache 2.0", "JSON 数据序列化与备份解析", "https://github.com/google/gson"),
-            MiuixLicenseItem("Apache POI", "Apache 2.0", "Excel 账单文件导入与导出支持", "https://poi.apache.org/"),
+            MiuixLicenseItem("JExcelApi (jxl)", "LGPL 2.1", "轻量级 .xls 账单文件解析支持", "https://sourceforge.net/projects/jexcelapi/"),
             MiuixLicenseItem("FlexboxLayout", "Apache 2.0", "分类与标签流式弹性布局", "https://github.com/google/flexbox-layout"),
             MiuixLicenseItem("lunar-java (6tail)", "MIT", "农历、干支纪年与节假日日期计算", "https://github.com/6tail/lunar-java"),
             MiuixLicenseItem("AndroidSVG", "Apache 2.0", "资产自定义 SVG 矢量图标渲染支持", "https://github.com/BigBadaboom/androidsvg"),
@@ -989,207 +926,6 @@ fun MiuixAiGuideScreen(onBack: () -> Unit) {
                         "Q：可以配置多个平台吗？\nA：支持在模型管理中保存多组配置，随时按需切换。"
                 )
             }
-        }
-    }
-}
-
-// =========================================================================
-// 5. DonateActivity (捐赠支持)
-// =========================================================================
-
-object MiuixDonateEntry {
-    @JvmStatic
-    fun attach(activity: ComponentActivity) {
-        activity.setContent {
-            MiuixDonateScreen(onBack = { activity.finish() })
-        }
-    }
-}
-
-private fun saveDrawableToGallery(context: Context, drawableRes: Int, fileNamePrefix: String) {
-    val drawable = ContextCompat.getDrawable(context, drawableRes) ?: return
-    val bitmap = if (drawable is BitmapDrawable) {
-        drawable.bitmap
-    } else {
-        Bitmap.createBitmap(
-            drawable.intrinsicWidth.coerceAtLeast(1),
-            drawable.intrinsicHeight.coerceAtLeast(1),
-            Bitmap.Config.ARGB_8888
-        ).also { bmp ->
-            val canvas = Canvas(bmp)
-            drawable.setBounds(0, 0, canvas.width, canvas.height)
-            drawable.draw(canvas)
-        }
-    }
-
-    val fileName = "${fileNamePrefix}_${System.currentTimeMillis()}.png"
-    val values = ContentValues().apply {
-        put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Tally")
-        }
-    }
-    val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-    if (uri != null) {
-        try {
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-            }
-            Toast.makeText(context, "已保存到相册", Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            Toast.makeText(context, "保存失败: ${e.message}", Toast.LENGTH_SHORT).show()
-        }
-    } else {
-        Toast.makeText(context, "保存失败: 无法创建文件", Toast.LENGTH_SHORT).show()
-    }
-}
-
-@Composable
-fun MiuixDonateScreen(onBack: () -> Unit) {
-    val context = LocalContext.current
-    var pendingSave by remember { mutableStateOf<Pair<Int, String>?>(null) }
-
-    MiuixAdaptiveScaffold(title = "捐赠支持", onBack = onBack) { paddingValues, listState ->
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = 12.dp,
-                end = 12.dp,
-                top = paddingValues.calculateTopPadding() + 10.dp,
-                bottom = paddingValues.calculateBottomPadding() + 20.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item {
-                MiuixSubPageCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 22.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = "请作者喝杯咖啡",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MiuixTheme.colorScheme.onSurface
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "如果 Tally 帮到了你，欢迎随心支持开源开发",
-                            fontSize = 13.sp,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(22.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .clickable { pendingSave = R.drawable.wechat to "wechat_pay_qr" }
-                                    .padding(10.dp)
-                            ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.wechat),
-                                    contentDescription = "微信支付二维码",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .size(132.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text(
-                                    text = "微信支付",
-                                    fontSize = 13.sp,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                                )
-                            }
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .clickable { pendingSave = R.drawable.pay to "alipay_pay_qr" }
-                                    .padding(10.dp)
-                            ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.pay),
-                                    contentDescription = "支付宝二维码",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .size(132.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text(
-                                    text = "支付宝",
-                                    fontSize = 13.sp,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Text(
-                            text = "点击二维码保存到相册",
-                            fontSize = 13.sp,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                        )
-                    }
-                }
-            }
-
-            item {
-                SmallTitle(text = "开源仓库")
-                MiuixSubPageCard(modifier = Modifier.fillMaxWidth()) {
-                    SuperArrow(
-                        title = "GitHub 项目地址",
-                        summary = "https://github.com/cypressincloud/Tally（点击复制）",
-                        onClick = {
-                            copyToClipboard(
-                                context,
-                                "GitHub",
-                                "https://github.com/cypressincloud/Tally",
-                                "链接已复制到剪贴板"
-                            )
-                        }
-                    )
-                }
-            }
-        }
-    }
-
-    WindowDialog(
-        show = pendingSave != null,
-        title = "保存二维码",
-        summary = "是否将该收款二维码保存到系统相册？",
-        onDismissRequest = { pendingSave = null }
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            TextButton(
-                text = "取消",
-                onClick = { pendingSave = null },
-                modifier = Modifier.weight(1f)
-            )
-            TextButton(
-                text = "保存",
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                onClick = {
-                    val target = pendingSave
-                    pendingSave = null
-                    if (target != null) {
-                        saveDrawableToGallery(context, target.first, target.second)
-                    }
-                },
-                modifier = Modifier.weight(1f)
-            )
         }
     }
 }

@@ -653,7 +653,6 @@
                         android:textColor="?android:attr/textColorPrimary"/>
 
                     <View
-                        android:id="@+id/divider_donate"
                         android:layout_width="match_parent"
                         android:layout_height="1dp"
                         android:background="#1F888888"

@@ -330,7 +330,6 @@ internal sealed interface MiuixSettingsRoute {
     data object UserNotice : MiuixSettingsRoute
     data object PrivacyPolicy : MiuixSettingsRoute
     data object OpenSourceLicense : MiuixSettingsRoute
-    data object Donate : MiuixSettingsRoute
     data object KeywordSetting : MiuixSettingsRoute
 }
 

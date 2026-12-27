@@ -9,7 +9,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,7 +32,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -45,14 +43,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -62,7 +57,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.budgetapp.MainActivity
-import com.example.budgetapp.R
 import com.example.budgetapp.ui.AssistantManagerActivity
 import com.example.budgetapp.util.HapticUtils
 import com.example.budgetapp.util.ThemeConfig
@@ -135,9 +129,6 @@ fun MiuixSettingsScreen(
     var islandEnabled by remember { mutableStateOf(com.example.budgetapp.util.HyperIslandHelper.isEnabled(context)) }
     var islandPermOk by remember { mutableStateOf(com.example.budgetapp.util.HyperIslandHelper.canPostPromoted(context)) }
     val appPrefs = remember { context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE) }
-    var premiumActivated by remember { mutableStateOf(appPrefs.getBoolean("is_premium_activated", false)) }
-    var showPremiumDialog by remember { mutableStateOf(false) }
-    var pendingSaveQr by remember { mutableStateOf<Pair<Int, String>?>(null) }
     val hostView = androidx.compose.ui.platform.LocalView.current
 
     val displayItems = remember(hideOvertime) {
@@ -165,7 +156,6 @@ fun MiuixSettingsScreen(
         singleLineRemark = ThemeConfig.isSingleLineRemarkEnabled(context)
         multiLedgerEnabled = com.example.budgetapp.util.LedgerManager.isMultiLedgerEnabled(context)
         demoMode = com.example.budgetapp.util.DemoModeManager.isDemoMode(context)
-        premiumActivated = appPrefs.getBoolean("is_premium_activated", false)
         islandEnabled = com.example.budgetapp.util.HyperIslandHelper.isEnabled(context)
         islandPermOk = com.example.budgetapp.util.HyperIslandHelper.canPostPromoted(context)
         hapticScopeVersion++
@@ -182,11 +172,6 @@ fun MiuixSettingsScreen(
     }
 
     val colorModeLabel = ThemeConfig.MIUIX_COLOR_MODE_LABELS.getOrElse(colorMode) { "跟随系统" }
-    LaunchedEffect(Unit) {
-        if (!appPrefs.getBoolean("is_premium_activated", false)) {
-            showPremiumDialog = true
-        }
-    }
     val navState = rememberMiuixNavStackState<MiuixSettingsRoute>(MiuixSettingsRoute.Root)
     val financeViewModel = remember(activity) {
         ViewModelProvider(activity)[FinanceViewModel::class.java]
@@ -199,9 +184,6 @@ fun MiuixSettingsScreen(
             state = navState,
             onPoppedToRoot = {
                 refreshRootSummary()
-                if (!appPrefs.getBoolean("is_premium_activated", false)) {
-                    showPremiumDialog = true
-                }
             }
         ) { route ->
             val popPage: () -> Unit = {
@@ -470,176 +452,6 @@ fun MiuixSettingsScreen(
                                 )
                             }
                         }
-
-                        // Miuix 高级设置激活弹窗（诚信付款支持）
-                        WindowDialog(
-                            show = showPremiumDialog && !premiumActivated,
-                            title = "激活高级设置",
-                            summary = "Tally采取诚信付款方式，打赏任意金额即可激活高级设置。您也可以先体验，若觉得软件不错，后续可在设置页面的“捐赠支持”中补票。Tally是纯本地项目，不设检测逻辑，不绑定账号系统。使用Tally前请查看用户须知。",
-                            onDismissRequest = {
-                                showPremiumDialog = false
-                                if (!premiumActivated) {
-                                    onBack()
-                                }
-                            }
-                        ) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .clickable {
-                                                HapticUtils.tap(hostView)
-                                                pendingSaveQr = R.drawable.pay to "alipay_qr"
-                                            }
-                                            .padding(6.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Image(
-                                            painter = painterResource(id = R.drawable.pay),
-                                            contentDescription = "支付宝打赏二维码",
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier
-                                                .size(124.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                        )
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = "支付宝",
-                                            fontSize = 12.sp,
-                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                                        )
-                                    }
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .clickable {
-                                                HapticUtils.tap(hostView)
-                                                pendingSaveQr = R.drawable.wechat to "wechat_qr"
-                                            }
-                                            .padding(6.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Image(
-                                            painter = painterResource(id = R.drawable.wechat),
-                                            contentDescription = "微信打赏二维码",
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier
-                                                .size(124.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                        )
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = "微信支付",
-                                            fontSize = 12.sp,
-                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = "点击二维码保存到相册",
-                                    fontSize = 12.sp,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    textAlign = TextAlign.Center
-                                )
-                                TextButton(
-                                    text = "用户须知",
-                                    onClick = {
-                                        HapticUtils.tap(hostView)
-                                        showPremiumDialog = false
-                                        navState.push(MiuixSettingsRoute.UserNotice)
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                TextButton(
-                                    text = "我已诚信付款",
-                                    onClick = {
-                                        HapticUtils.confirm(hostView)
-                                        appPrefs.edit().putBoolean("is_premium_activated", true).apply()
-                                        premiumActivated = true
-                                        showPremiumDialog = false
-                                        Toast.makeText(context, "高级设置已激活，感谢支持", Toast.LENGTH_SHORT).show()
-                                    },
-                                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-
-                        WindowDialog(
-                            show = pendingSaveQr != null,
-                            title = "保存二维码",
-                            summary = "是否将该收款二维码保存到系统相册？",
-                            onDismissRequest = { pendingSaveQr = null }
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                TextButton(
-                                    text = "取消",
-                                    onClick = { pendingSaveQr = null },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(
-                                    text = "保存",
-                                    onClick = {
-                                        val target = pendingSaveQr
-                                        pendingSaveQr = null
-                                        if (target != null) {
-                                            try {
-                                                val drawable = ContextCompat.getDrawable(context, target.first)
-                                                val bitmap = if (drawable is android.graphics.drawable.BitmapDrawable) {
-                                                    drawable.bitmap
-                                                } else if (drawable != null) {
-                                                    val bmp = android.graphics.Bitmap.createBitmap(
-                                                        drawable.intrinsicWidth.coerceAtLeast(1),
-                                                        drawable.intrinsicHeight.coerceAtLeast(1),
-                                                        android.graphics.Bitmap.Config.ARGB_8888
-                                                    )
-                                                    val c = android.graphics.Canvas(bmp)
-                                                    drawable.setBounds(0, 0, c.width, c.height)
-                                                    drawable.draw(c)
-                                                    bmp
-                                                } else null
-                                                if (bitmap != null) {
-                                                    val values = android.content.ContentValues().apply {
-                                                        put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "${target.second}_${System.currentTimeMillis()}.png")
-                                                        put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
-                                                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                                                            put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, android.os.Environment.DIRECTORY_PICTURES + "/Tally")
-                                                        }
-                                                    }
-                                                    val uri = context.contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                                                    if (uri != null) {
-                                                        context.contentResolver.openOutputStream(uri)?.use { out ->
-                                                            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
-                                                        }
-                                                        HapticUtils.confirm(hostView)
-                                                        Toast.makeText(context, "二维码已保存到相册", Toast.LENGTH_SHORT).show()
-                                                    } else {
-                                                        Toast.makeText(context, "保存失败", Toast.LENGTH_SHORT).show()
-                                                    }
-                                                }
-                                            } catch (_: Exception) {
-                                                Toast.makeText(context, "保存失败", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    },
-                                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
                     }
 
                     }
@@ -747,7 +559,6 @@ fun MiuixSettingsScreen(
                 MiuixSettingsRoute.UserNotice -> MiuixUserNoticeScreen(onBack = popPage)
                 MiuixSettingsRoute.PrivacyPolicy -> MiuixPrivacyPolicyScreen(onBack = popPage)
                 MiuixSettingsRoute.OpenSourceLicense -> MiuixOpenSourceLicenseScreen(onBack = popPage)
-                MiuixSettingsRoute.Donate -> MiuixDonateScreen(onBack = popPage)
                 MiuixSettingsRoute.KeywordSetting -> MiuixKeywordSettingScreen(onBack = popPage)
             }
         }

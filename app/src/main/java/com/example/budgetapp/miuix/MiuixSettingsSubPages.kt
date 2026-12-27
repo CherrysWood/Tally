@@ -72,7 +72,6 @@ import com.example.budgetapp.MyApplication
 import com.example.budgetapp.database.AppDatabase
 import com.example.budgetapp.ui.AiGuideActivity
 import com.example.budgetapp.ui.DefaultPageActivity
-import com.example.budgetapp.ui.DonateActivity
 import com.example.budgetapp.ui.OpenSourceLicenseActivity
 import com.example.budgetapp.ui.PrivacyPolicyActivity
 import com.example.budgetapp.ui.UserNoticeActivity
@@ -391,7 +390,7 @@ internal fun MiuixAboutScreen(viewModel: FinanceViewModel, onBack: () -> Unit) {
             }
 
             item(key = "about_project") {
-                SmallTitle(text = "项目与支持")
+                SmallTitle(text = "项目信息")
                 MiuixSubPageCard(modifier = Modifier.fillMaxWidth()) {
                     SuperArrow(
                         title = "隐私政策",
@@ -403,11 +402,11 @@ internal fun MiuixAboutScreen(viewModel: FinanceViewModel, onBack: () -> Unit) {
                     )
                     SuperArrow(
                         title = "GitHub 开源地址",
-                        summary = "github.com/cypressincloud/Tally",
+                        summary = "github.com/CherrysWood/Tally",
                         onClick = {
                             try {
                                 context.startActivity(
-                                    Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/cypressincloud/Tally"))
+                                    Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/CherrysWood/Tally"))
                                 )
                             } catch (_: Exception) {
                                 Toast.makeText(context, "无法打开浏览器", Toast.LENGTH_SHORT).show()
@@ -416,18 +415,10 @@ internal fun MiuixAboutScreen(viewModel: FinanceViewModel, onBack: () -> Unit) {
                     )
                     SuperArrow(
                         title = "开源许可",
-                        summary = "Miuix、Room、MPAndroidChart 等",
+                        summary = "Tally 上游项目、Miuix、Room 等",
                         onClick = {
                             navigator?.invoke(MiuixSettingsRoute.OpenSourceLicense)
                                 ?: context.startActivity(Intent(context, OpenSourceLicenseActivity::class.java))
-                        }
-                    )
-                    SuperArrow(
-                        title = "赞赏与支持",
-                        summary = "请开发者喝杯咖啡",
-                        onClick = {
-                            navigator?.invoke(MiuixSettingsRoute.Donate)
-                                ?: context.startActivity(Intent(context, DonateActivity::class.java))
                         }
                     )
                 }
