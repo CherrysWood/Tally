@@ -91,6 +91,7 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
     private HorizontalScrollView hsvTags;
     private LinearLayout llTags;
     private boolean showTagBar = false;
+    private boolean isSaving = false;
     private TextView tvTimePicker;
     private View cardCategory;
     private View layoutLedgerAssetRow;
@@ -142,8 +143,21 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
                 }
             });
         }
+        View cardInner = findViewById(R.id.window_card_inner);
         if (cardContent != null) {
+            ViewGroup.LayoutParams cardLp = cardContent.getLayoutParams();
+            if (cardLp != null) {
+                cardLp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                cardContent.setLayoutParams(cardLp);
+            }
             cardContent.setOnClickListener(v -> {});
+        }
+        if (cardInner != null) {
+            ViewGroup.LayoutParams innerLp = cardInner.getLayoutParams();
+            if (innerLp != null) {
+                innerLp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                cardInner.setLayoutParams(innerLp);
+            }
         }
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -179,6 +193,7 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
         btnCurrency = findViewById(R.id.btn_window_currency);
         rgType = findViewById(R.id.rg_window_type);
         RecyclerView rvCategory = findViewById(R.id.rv_window_category);
+        TextView tvCategoryLabel = findViewById(R.id.tv_window_category_label);
         etCategory = findViewById(R.id.et_window_category);
         etTarget = findViewById(R.id.et_window_target);
         etNote = null;
@@ -339,12 +354,14 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
             rgType.check(R.id.rb_window_income);
         } else if (state.type == 3) {
             rgType.check(R.id.rb_window_liability);
+            if (tvCategoryLabel != null) tvCategoryLabel.setText("负债对象");
             rvCategory.setVisibility(View.GONE);
             etCategory.setVisibility(View.GONE);
             etTarget.setVisibility(View.VISIBLE);
             etTarget.setHint("输入负债对象*");
         } else if (state.type == 4) {
             rgType.check(R.id.rb_window_loan);
+            if (tvCategoryLabel != null) tvCategoryLabel.setText("借出对象");
             rvCategory.setVisibility(View.GONE);
             etCategory.setVisibility(View.GONE);
             etTarget.setVisibility(View.VISIBLE);
@@ -364,6 +381,7 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
                 return;
             }
             if (checkedId == R.id.rb_window_income) {
+                if (tvCategoryLabel != null) tvCategoryLabel.setText("分类（长按选二级分类）");
                 rvCategory.setVisibility(View.VISIBLE);
                 etTarget.setVisibility(View.GONE);
                 categoryAdapter.updateData(incomeCategories);
@@ -373,6 +391,7 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
                 selectedSubCategory = null;
                 etCategory.setVisibility("自定义".equals(first) ? View.VISIBLE : View.GONE);
             } else if (checkedId == R.id.rb_window_expense) {
+                if (tvCategoryLabel != null) tvCategoryLabel.setText("分类（长按选二级分类）");
                 rvCategory.setVisibility(View.VISIBLE);
                 etTarget.setVisibility(View.GONE);
                 categoryAdapter.updateData(expenseCategories);
@@ -382,12 +401,14 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
                 selectedSubCategory = null;
                 etCategory.setVisibility("自定义".equals(first) ? View.VISIBLE : View.GONE);
             } else if (checkedId == R.id.rb_window_liability) {
+                if (tvCategoryLabel != null) tvCategoryLabel.setText("负债对象");
                 rvCategory.setVisibility(View.GONE);
                 etCategory.setVisibility(View.GONE);
                 etTarget.setVisibility(View.VISIBLE);
                 etTarget.setHint("输入负债对象*");
                 selectedCategory = "借入";
             } else if (checkedId == R.id.rb_window_loan) {
+                if (tvCategoryLabel != null) tvCategoryLabel.setText("借出对象");
                 rvCategory.setVisibility(View.GONE);
                 etCategory.setVisibility(View.GONE);
                 etTarget.setVisibility(View.VISIBLE);
@@ -494,6 +515,7 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
         });
 
         btnSave.setOnClickListener(v -> {
+            if (isSaving) return;
             try {
                 double finalAmountValue = Double.parseDouble(etAmount.getText().toString());
                 String finalNoteText = com.example.budgetapp.miuix.MiuixQuickOverlayController.formatNoteTimestamp(selectedTimeMillis);
@@ -569,6 +591,8 @@ public class AutoTrackConfirmActivity extends AppCompatActivity {
                 List<String> mergedTags = TagManager.mergeTagsWithRemark(selectedTags, finalRemarkText);
                 SelectToSpeakService.setPendingTags(TagManager.encodeTags(mergedTags));
 
+                isSaving = true;
+                btnSave.setEnabled(false);
                 SelectToSpeakService.saveTransactionToDatabase(
                         getApplicationContext(),
                         finalAmountValue,

@@ -1804,6 +1804,7 @@ public class SelectToSpeakService extends AccessibilityService {
 
     private void saveTransferToDatabase(double amount, String note, String remark, int fromAssetId, int toAssetId, double transferFee, String currencySymbol, long transactionTime) {
         pendingTransferTargetAssetId = toAssetId;
+        pendingTransferFee = Math.max(0.0, transferFee);
         saveToDatabase(amount, 2, "资产互转", "", note, remark, fromAssetId, currencySymbol, "", transactionTime, null, -1, false, 0L);
     }
 
@@ -1906,6 +1907,12 @@ public class SelectToSpeakService extends AccessibilityService {
         Context appContext = context.getApplicationContext();
         final String rawPendingTags = pendingTags;
         pendingTags = "";
+        final int capturedTargetAssetId = (type == 2) ? pendingTransferTargetAssetId : 0;
+        final double capturedTransferFee = (type == 2) ? Math.max(0.0, pendingTransferFee) : 0.0;
+        if (type == 2) {
+            pendingTransferTargetAssetId = 0;
+            pendingTransferFee = 0.0;
+        }
         AppDatabase.databaseWriteExecutor.execute(() -> {
             AppDatabase db = AppDatabase.getDatabase(appContext);
             if (ledgerId > 0L) {
@@ -1946,10 +1953,8 @@ public class SelectToSpeakService extends AccessibilityService {
             t.remark = remark;
             t.assetId = assetId;
             if (type == 2) {
-                t.targetAssetId = pendingTransferTargetAssetId;
-                t.transferFee = Math.max(0.0, pendingTransferFee);
-                pendingTransferTargetAssetId = 0;
-                pendingTransferFee = 0.0;
+                t.targetAssetId = capturedTargetAssetId;
+                t.transferFee = capturedTransferFee;
             }
             t.currencySymbol = currencySymbol;
             t.photoPath = photoPath;
@@ -1990,28 +1995,36 @@ public class SelectToSpeakService extends AccessibilityService {
                 Log.w("AutoTrackService", "enqueue vector sample failed", e);
             }
 
-            // 0b. 若为转账（type == 2），同步扣减转出账户并增加转入账户（负债账户则抵扣欠款）
+            // 0b. 若为转账（type == 2），同步扣减转出账户并增加转入账户（负债账户方向与 FinanceViewModel.transferAsset 对齐）
             if (type == 2) {
                 if (assetId > 0) {
                     AssetAccount fromAcc = db.assetAccountDao().getAssetByIdSync(assetId);
                     if (fromAcc != null) {
                         double outDelta = amount + Math.max(0.0, t.transferFee);
-                        if (fromAcc.type == 0) fromAcc.amount -= outDelta;
-                        else fromAcc.amount += outDelta;
+                        if (fromAcc.type == 1) fromAcc.amount += outDelta;
+                        else fromAcc.amount -= outDelta;
                         db.assetAccountDao().update(fromAcc);
                     }
                 }
                 if (t.targetAssetId > 0 && t.targetAssetId != assetId) {
                     AssetAccount toAcc = db.assetAccountDao().getAssetByIdSync(t.targetAssetId);
                     if (toAcc != null) {
-                        if (toAcc.type == 0) toAcc.amount += amount;
-                        else {
+                        if (toAcc.type == 1) {
                             toAcc.amount -= amount;
                             if (toAcc.amount < 0) toAcc.amount = 0;
+                        } else {
+                            toAcc.amount += amount;
                         }
                         db.assetAccountDao().update(toAcc);
                     }
                 }
+                com.example.budgetapp.util.AutoTrackLogManager.addAppLog(
+                        com.example.budgetapp.util.AutoTrackLogManager.LEVEL_INFO,
+                        com.example.budgetapp.util.AutoTrackLogManager.MODULE_A11Y,
+                        "AutoTrackTransfer",
+                        String.format(Locale.CHINA, "[资产互转] fromId=%d -> toId=%d | 金额=%.2f | 手续费=%.2f",
+                                assetId, t.targetAssetId, amount, Math.max(0.0, t.transferFee))
+                );
             }
 
             // 1. 同步目标资产(如存在)
@@ -2057,8 +2070,8 @@ public class SelectToSpeakService extends AccessibilityService {
                 }
             }
 
-            // 2. 同步己方资产
-            if (assetId != 0) {
+            // 2. 同步己方资产（转账已在 0b 步处理，避免重复扣减转出账户）
+            if (type != 2 && assetId != 0) {
                 AssetAccount asset = db.assetAccountDao().getAssetByIdSync(assetId);
                 if (asset != null) {
                     if (asset.type == 0) {
