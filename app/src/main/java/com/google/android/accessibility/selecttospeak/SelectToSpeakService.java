@@ -1976,7 +1976,7 @@ public class SelectToSpeakService extends AccessibilityService {
                 return;
             }
             db.transactionDao().insert(t);
-            com.example.budgetapp.util.BookkeepingToastHelper.show(
+            com.example.budgetapp.util.BookkeepingToastHelper.showAutoTrackResult(
                     appContext, "无障碍自动记账", type, amount, category, subCategory,
                     (remark != null && !remark.isEmpty()) ? remark : note);
 

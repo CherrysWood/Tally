@@ -503,6 +503,7 @@ private fun MiuixAssistantManagerScreen(
     val assistantSp = remember { context.getSharedPreferences("assistant_settings", Context.MODE_PRIVATE) }
 
     var autoTrack by remember { mutableStateOf(config.isEnabled) }
+    var autoTrackIsland by remember { mutableStateOf(com.example.budgetapp.util.BookkeepingToastHelper.isAutoTrackIslandStyleEnabled(context)) }
     var assetsEnabled by remember { mutableStateOf(config.isAssetsEnabled) }
     var detailsEnabled by remember { mutableStateOf(config.isDetailsEnabled) }
     var vectorEnabled by remember { mutableStateOf(VectorConfig.isEnabled(context)) }
@@ -554,6 +555,23 @@ private fun MiuixAssistantManagerScreen(
                                 }
                             }
                         )
+                        if (autoTrack && com.example.budgetapp.util.HyperIslandHelper.isSupported()) {
+                            SuperSwitch(
+                                title = "显示为超级岛样式",
+                                summary = "自动记账后尝试推送到超级岛，若失败或超时则回退到Toast",
+                                checked = autoTrackIsland,
+                                onCheckedChange = {
+                                    autoTrackIsland = it
+                                    com.example.budgetapp.util.BookkeepingToastHelper.setAutoTrackIslandStyleEnabled(context, it)
+                                    if (it) {
+                                        com.example.budgetapp.util.HyperIslandHelper.setEnabled(context, true)
+                                        if (!com.example.budgetapp.util.HyperIslandHelper.canPostPromoted(context)) {
+                                            com.example.budgetapp.util.HyperIslandHelper.openPermissionSettings(context)
+                                        }
+                                    }
+                                }
+                            )
+                        }
                         SuperSwitch(
                             title = "显示资产模块",
                             summary = "在底部导航栏显示资产管理页",

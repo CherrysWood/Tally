@@ -944,11 +944,15 @@ private fun MiuixHyperIslandSettingsPage(onBack: () -> Unit) {
     var islandPermOk by remember {
         mutableStateOf(com.example.budgetapp.util.HyperIslandHelper.canPostPromoted(context))
     }
+    var autoTrackIsland by remember {
+        mutableStateOf(com.example.budgetapp.util.BookkeepingToastHelper.isAutoTrackIslandStyleEnabled(context))
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 islandPermOk = com.example.budgetapp.util.HyperIslandHelper.canPostPromoted(context)
+                autoTrackIsland = com.example.budgetapp.util.BookkeepingToastHelper.isAutoTrackIslandStyleEnabled(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -1001,6 +1005,24 @@ private fun MiuixHyperIslandSettingsPage(onBack: () -> Unit) {
                             summary = if (islandPermOk) "已授权 · 点击可前往系统设置管理" else "开启后记账成功与 AI 识图将自动上岛",
                             onClick = {
                                 com.example.budgetapp.util.HyperIslandHelper.openPermissionSettings(context)
+                            }
+                        )
+                    }
+                }
+
+                item {
+                    SmallTitle(text = "展示场景")
+                    MiuixSubPageCard(modifier = Modifier.fillMaxWidth()) {
+                        SuperSwitch(
+                            title = "无障碍自动记账通知上岛",
+                            summary = "自动记账确认后尝试推送到超级岛，若失败或超时则回退到Toast",
+                            checked = autoTrackIsland,
+                            onCheckedChange = { checked ->
+                                autoTrackIsland = checked
+                                com.example.budgetapp.util.BookkeepingToastHelper.setAutoTrackIslandStyleEnabled(context, checked)
+                                if (checked && !com.example.budgetapp.util.HyperIslandHelper.canPostPromoted(context)) {
+                                    com.example.budgetapp.util.HyperIslandHelper.openPermissionSettings(context)
+                                }
                             }
                         )
                     }

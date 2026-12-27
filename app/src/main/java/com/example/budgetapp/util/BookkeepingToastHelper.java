@@ -9,6 +9,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -44,6 +45,82 @@ public final class BookkeepingToastHelper {
         if (HyperIslandHelper.showBookkeepingResult(context, sourceLabel, txType, amount, category, subCategory, remark)) {
             return;
         }
+        showToastOnly(context, sourceLabel, txType, amount, category, subCategory, remark);
+    }
+
+    private static final String PREF_NAME = "app_prefs";
+    public static final String KEY_AUTO_TRACK_ISLAND_STYLE = "auto_track_island_style";
+
+    public static boolean isAutoTrackIslandStyleEnabled(Context context) {
+        if (context == null) return false;
+        return context.getApplicationContext()
+                .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_AUTO_TRACK_ISLAND_STYLE, false);
+    }
+
+    public static void setAutoTrackIslandStyleEnabled(Context context, boolean enabled) {
+        if (context == null) return;
+        context.getApplicationContext()
+                .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_AUTO_TRACK_ISLAND_STYLE, enabled)
+                .apply();
+    }
+
+    /**
+     * 无障碍自动记账结果提示：开启「以超级岛样式显示」时尝试上岛（失败/超时回退 Toast），否则仅弹 Toast。
+     */
+    public static void showAutoTrackResult(Context context, String sourceLabel, int txType, double amount,
+                                           String category, String subCategory, String remark) {
+        if (context == null) return;
+        if (isAutoTrackIslandStyleEnabled(context)) {
+            showPreferIsland(context, sourceLabel, txType, amount, category, subCategory, remark);
+        } else {
+            showToastOnly(context.getApplicationContext(), sourceLabel, txType, amount, category, subCategory, remark);
+        }
+    }
+
+    private static void runPreferIsland(Context appCtx, java.util.function.BooleanSupplier tryIsland, Runnable fallback) {
+        if (!HyperIslandHelper.isEnabled(appCtx) || !HyperIslandHelper.canPostPromoted(appCtx)) {
+            fallback.run();
+            return;
+        }
+        final long deadline = SystemClock.uptimeMillis() + 1500L;
+        MAIN_HANDLER.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!HyperIslandHelper.isAppInForeground(appCtx)) {
+                    if (!tryIsland.getAsBoolean()) {
+                        fallback.run();
+                    }
+                    return;
+                }
+                if (SystemClock.uptimeMillis() < deadline) {
+                    MAIN_HANDLER.postDelayed(this, 150L);
+                } else {
+                    fallback.run();
+                }
+            }
+        });
+    }
+
+    /**
+     * 优先等待确认弹窗关闭并退回后台后再尝试上超级岛；若超时仍在前台或未授权，则回退原 Toast。
+     */
+    public static void showPreferIsland(Context context, String sourceLabel, int txType, double amount,
+                                        String category, String subCategory, String remark) {
+        if (context == null) return;
+        final Context appCtx = context.getApplicationContext();
+        runPreferIsland(
+                appCtx,
+                () -> HyperIslandHelper.showBookkeepingResult(
+                        appCtx, sourceLabel, txType, amount, category, subCategory, remark),
+                () -> showToastOnly(appCtx, sourceLabel, txType, amount, category, subCategory, remark)
+        );
+    }
+
+    private static void showToastOnly(Context context, String sourceLabel, int txType, double amount,
+                                      String category, String subCategory, String remark) {
         String typeText = formatType(txType);
         String catLabel = formatCategory(category, subCategory);
         StringBuilder sb = new StringBuilder();
@@ -98,10 +175,23 @@ public final class BookkeepingToastHelper {
             String fallbackMessage
     ) {
         if (context == null) return;
-        if (HyperIslandHelper.showDedupBlocked(context, sourceTag, amount, mergedFields)) {
+        final Context appCtx = context.getApplicationContext();
+        if ("无障碍自动记账".equals(sourceTag)) {
+            if (isAutoTrackIslandStyleEnabled(appCtx)) {
+                runPreferIsland(
+                        appCtx,
+                        () -> HyperIslandHelper.showDedupBlocked(appCtx, sourceTag, amount, mergedFields),
+                        () -> showMessage(appCtx, fallbackMessage)
+                );
+            } else {
+                showMessage(appCtx, fallbackMessage);
+            }
             return;
         }
-        showMessage(context, fallbackMessage);
+        if (HyperIslandHelper.showDedupBlocked(appCtx, sourceTag, amount, mergedFields)) {
+            return;
+        }
+        showMessage(appCtx, fallbackMessage);
     }
 
     public static void showMessage(Context context, String message) {
@@ -137,7 +227,7 @@ public final class BookkeepingToastHelper {
 
             TextView tv = new TextView(appCtx);
             tv.setText(message);
-            tv.setTextColor(Color.WHITE);
+            tv.setTextColor(0xFF1F1F1F);
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
             tv.setMaxLines(2);
             tv.setEllipsize(TextUtils.TruncateAt.END);
@@ -148,8 +238,8 @@ public final class BookkeepingToastHelper {
             GradientDrawable bg = new GradientDrawable();
             bg.setShape(GradientDrawable.RECTANGLE);
             bg.setCornerRadius(22f * density);
-            bg.setColor(0xE622262E);
-            bg.setStroke(Math.max(1, Math.round(0.8f * density)), 0x33FFFFFF);
+            bg.setColor(0xF7FFFFFF);
+            bg.setStroke(Math.max(1, Math.round(0.8f * density)), 0x1A000000);
             tv.setBackground(bg);
             tv.setElevation(8f * density);
             tv.setAlpha(0f);

@@ -151,6 +151,12 @@ public final class HyperIslandHelper {
         }
     }
 
+    private static String clip(String s, int max) {
+        if (s == null) return "";
+        s = s.trim();
+        return s.length() <= max ? s : s.substring(0, max) + "…";
+    }
+
     private static CharSequence boldText(String text) {
         if (TextUtils.isEmpty(text)) return "";
         SpannableString ss = new SpannableString(text);
@@ -219,10 +225,10 @@ public final class HyperIslandHelper {
         String currency = resolveCurrencySymbol(context);
         String amtStr = currency + String.format(Locale.CHINA, "%.2f", Math.abs(amount));
         String shortPill = "已拦截重复";
-        String title = (mergedFields ? "已拦截并合并  " : "已拦截重复记账  ") + amtStr;
+        String title = (mergedFields ? "已拦截并合并 " : "已拦截重复 ") + amtStr;
         String detail = TextUtils.isEmpty(sourceTag)
-                ? "防重复保护已拦截重复入账"
-                : ("防重复保护 · " + sourceTag);
+                ? "防重复保护"
+                : clip(sourceTag, 12);
         return postIslandNotification(
                 context.getApplicationContext(),
                 shortPill,
@@ -256,7 +262,7 @@ public final class HyperIslandHelper {
         String detail = (totalAmount > 0d
                 ? ("合计 " + currency + String.format(Locale.CHINA, "%.2f", totalAmount))
                 : "点击查看账单明细")
-                + (TextUtils.isEmpty(sourceLabel) ? "" : (" · " + sourceLabel));
+                + (TextUtils.isEmpty(sourceLabel) ? "" : (" · " + clip(sourceLabel, 8)));
         return postIslandNotification(
                 context.getApplicationContext(),
                 shortPill,
@@ -313,25 +319,21 @@ public final class HyperIslandHelper {
         String amtStr = (Math.abs(amount - Math.rint(amount)) < 0.005)
                 ? String.format(Locale.CHINA, "%.0f", amount)
                 : String.format(Locale.CHINA, "%.2f", amount);
-        String pillCat = !TextUtils.isEmpty(subCategory)
+        String pillCat0 = !TextUtils.isEmpty(subCategory)
                 ? subCategory.trim()
                 : (category != null ? category.trim() : "");
+        String pillCat = clip(pillCat0, 4);
         String shortPill = TextUtils.isEmpty(pillCat)
                 ? (sign.trim() + currency + amtStr)
                 : (sign.trim() + currency + amtStr + " " + pillCat);
 
-        String catText = TextUtils.isEmpty(subCategory)
-                ? (category == null ? "" : category)
-                : (category + " · " + subCategory);
         String amountFull = sign + currency + String.format(Locale.CHINA, "%.2f", amount);
-        String title = TextUtils.isEmpty(catText)
-                ? amountFull
-                : (amountFull + "  " + catText);
+        String title = amountFull + (TextUtils.isEmpty(pillCat0) ? "" : "  " + clip(pillCat0, 6));
 
         // 展开正文保持极简：优先只显示备注（无备注时显示来源），不堆砌多余元素
         String detail = !TextUtils.isEmpty(remark)
-                ? remark.trim()
-                : (!TextUtils.isEmpty(sourceLabel) ? sourceLabel : "已自动入账");
+                ? clip(remark, 18)
+                : (!TextUtils.isEmpty(sourceLabel) ? clip(sourceLabel, 18) : "已自动入账");
 
         return postIslandNotification(
                 context.getApplicationContext(),
