@@ -3520,6 +3520,20 @@ public class SelectToSpeakService extends AccessibilityService {
         String paymentMethod = "";
         double amount = -1;
 
+        // 先排除带底部导航栏的支付宝首页 / 消息列表页，避免首页消息预览误触发支付成功识别
+        int homeTabMask = 0;
+        for (int i = 0; i < allNodes.size(); i++) {
+            String tabText = getNodeTextOrDesc(allNodes.get(i));
+            if ("首页".equals(tabText)) homeTabMask |= 1;
+            else if ("理财".equals(tabText)) homeTabMask |= 2;
+            else if ("视频".equals(tabText)) homeTabMask |= 4;
+            else if ("消息".equals(tabText)) homeTabMask |= 8;
+            else if ("我的".equals(tabText)) homeTabMask |= 16;
+            if (Integer.bitCount(homeTabMask) >= 2) {
+                return false;
+            }
+        }
+
         for (int i = 0; i < allNodes.size(); i++) {
             AccessibilityNodeInfo node = allNodes.get(i);
             String text = node.getText() != null ? node.getText().toString().trim() : "";
@@ -3527,11 +3541,11 @@ public class SelectToSpeakService extends AccessibilityService {
 
             String content = !text.isEmpty() ? text : desc;
 
-            // 1. 识别“支付成功 / 转账成功 / 付款成功”页面特征
-            if ("支付成功".equals(content) || content.startsWith("支付成功")
-                    || "付款成功".equals(content) || content.startsWith("付款成功")) {
+            // 1. 识别“支付成功 / 转账成功 / 付款成功”页面特征（精确匹配，仅容忍末尾空白或简单标点，避免误中消息摘要）
+            if ("支付成功".equals(content) || "付款成功".equals(content)
+                    || content.matches("^(支付成功|付款成功)[!！。\\s]*$")) {
                 isPaySuccess = true;
-            } else if ("转账成功".equals(content) || content.startsWith("转账成功")) {
+            } else if ("转账成功".equals(content) || content.matches("^转账成功[!！。\\s]*$")) {
                 isPaySuccess = true;
                 isTransferSuccess = true;
             }
@@ -3550,11 +3564,16 @@ public class SelectToSpeakService extends AccessibilityService {
                             String nextDesc = nextNode.getContentDescription() != null ? nextNode.getContentDescription().toString().trim() : "";
                             String nextContent = !nextText.isEmpty() ? nextText : nextDesc;
 
-                            // 排除空节点、标签节点、以及带有 ￥、¥ 或 - 符号的优惠券金额干扰项
+                            // 排除空节点、标签节点、导航栏词、以及带有 ￥、¥ 或 - 符号的优惠券金额干扰项
                             if (!nextContent.isEmpty() && !nextContent.contains("￥") && !nextContent.contains("¥")
                                     && !nextContent.startsWith("-") && !"元".equals(nextContent)
                                     && !"收款方".equals(nextContent) && !"付款方式".equals(nextContent)
-                                    && !"支付方式".equals(nextContent) && !"完成".equals(nextContent)) {
+                                    && !"支付方式".equals(nextContent) && !"完成".equals(nextContent)
+                                    && !"首页".equals(nextContent) && !"理财".equals(nextContent)
+                                    && !"视频".equals(nextContent) && !"消息".equals(nextContent)
+                                    && !"我的".equals(nextContent) && !"扫一扫".equals(nextContent)
+                                    && !"收付款".equals(nextContent) && !"出行".equals(nextContent)
+                                    && !"卡包".equals(nextContent)) {
                                 payeeName = nextContent;
                                 break; // 抓到商户名立刻跳出
                             }
